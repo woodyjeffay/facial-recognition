@@ -1,0 +1,12 @@
+torch>=2.8
+torchvision>=0.23
+numpy>=2.0
+pillow>=11.0
+scikit-learn>=1.5
+matplotlib>=3.9
+opencv-python>=4.10
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.9
+certifi>=2024.0
+pyarrow>=15

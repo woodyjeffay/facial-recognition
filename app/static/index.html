@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face Recognition</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1b1f24; --muted: #5f6b7a; --border: #dde2e8;
+    --accent: #2f6fde; --accent-text: #ffffff; --ok: #1d8a52; --ok-bg: #e6f5ec; --warn: #a15c00; --warn-bg: #fdf1e1;
+    --bad: #c23b3b; --bar: #d6e2f8; --bar-fill: #2f6fde; --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111418; --panel: #1a1f25; --text: #e8ecf1; --muted: #98a3b1; --border: #2c333c;
+      --accent: #6f9cf0; --accent-text: #0d1117; --ok: #5cc58f; --ok-bg: #16301f; --warn: #f0b35c; --warn-bg: #33270f;
+      --bad: #f07a7a; --bar: #26344a; --bar-fill: #6f9cf0; --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 20px 24px 0; max-width: 1080px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 2px; }
+  .status { color: var(--muted); font-size: 13px; }
+  nav { display: flex; gap: 4px; margin-top: 16px; border-bottom: 1px solid var(--border); }
+  nav button { background: none; border: none; color: var(--muted); font: inherit; padding: 10px 14px; cursor: pointer; border-bottom: 2px solid transparent; }
+  nav button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  main { max-width: 1080px; margin: 0 auto; padding: 20px 24px 48px; }
+  section { display: none; } section.active { display: block; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } header, main { padding-left: 16px; padding-right: 16px; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px; box-shadow: var(--shadow); }
+  .card h2 { font-size: 15px; margin: 0 0 12px; }
+  .drop { border: 2px dashed var(--border); border-radius: 10px; padding: 36px 16px; text-align: center; color: var(--muted); cursor: pointer; transition: border-color .15s, background .15s; }
+  .drop.over, .drop:hover { border-color: var(--accent); }
+  .drop strong { color: var(--text); }
+  .photo { position: relative; margin-top: 14px; display: none; overflow: hidden; border-radius: 8px; }
+  .photo img { width: 100%; border-radius: 8px; display: block; }
+  .box { position: absolute; border: 3px solid var(--accent); border-radius: 4px; box-shadow: 0 0 0 9999px rgba(0,0,0,.25); }
+  .seen { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; }
+  .seen img { width: 112px; height: 112px; border-radius: 8px; border: 1px solid var(--border); }
+  .seen p { margin: 0; color: var(--muted); font-size: 13px; }
+  .decision { padding: 12px 14px; border-radius: 8px; margin-bottom: 14px; font-weight: 600; }
+  .decision small { display: block; font-weight: 400; font-size: 13px; margin-top: 2px; }
+  .decision.ok { background: var(--ok-bg); color: var(--ok); }
+  .decision.warn { background: var(--warn-bg); color: var(--warn); }
+  .match { display: grid; grid-template-columns: 48px 1fr; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+  .match img { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; background: var(--bar); }
+  .match .name { font-weight: 600; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .badge { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px; background: var(--bar); color: var(--muted); }
+  .badge.user { background: var(--ok-bg); color: var(--ok); }
+  .bar { position: relative; height: 8px; background: var(--bar); border-radius: 99px; margin-top: 6px; }
+  .bar span { position: absolute; inset: 0 auto 0 0; background: var(--bar-fill); border-radius: 99px; }
+  .bar i { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); opacity: .6; }
+  .score { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; font-weight: 400; }
+  .empty { color: var(--muted); font-size: 14px; }
+  label { display: block; font-weight: 600; font-size: 13px; margin: 0 0 6px; }
+  input[type=text] { width: 100%; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+  .field { margin-bottom: 16px; }
+  .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); }
+  .consent { display: flex; gap: 10px; align-items: flex-start; font-weight: 400; font-size: 14px; }
+  .consent input { margin-top: 4px; }
+  button.primary { background: var(--accent); color: var(--accent-text); border: none; border-radius: 8px; padding: 10px 18px; font: inherit; font-weight: 600; cursor: pointer; }
+  button.primary:disabled { opacity: .5; cursor: default; }
+  button.danger { background: none; border: 1px solid var(--border); color: var(--bad); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+  .msg { margin-top: 14px; font-size: 14px; }
+  .msg.err { color: var(--bad); }
+  .msg.ok { color: var(--ok); }
+  ul.tips { color: var(--muted); font-size: 14px; padding-left: 18px; margin: 0; }
+  .person { display: grid; grid-template-columns: 56px 1fr auto; gap: 14px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
+  .person:first-child { border-top: none; }
+  .person img { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; }
+  .person .meta { color: var(--muted); font-size: 13px; }
+  .spinner { color: var(--muted); font-size: 14px; }
+  /* ---------- video / spy mode (always dark, like a surveillance monitor) */
+  .vid { position: relative; background: #000; border-radius: 10px; overflow: hidden; display: none; margin-top: 14px; }
+  .vid video { width: 100%; display: block; }
+  .vid canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .vid .scan { position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(0deg, rgba(0,0,0,.18) 0 1px, transparent 1px 3px),
+                radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.55)); }
+  .scanning { font: 600 14px ui-monospace, Menlo, monospace; color: #3dff8a; letter-spacing: .08em; margin-top: 14px; }
+  .tracks { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; margin-top: 14px; }
+  .trk { display: grid; grid-template-columns: 56px 1fr; gap: 10px; align-items: center; padding: 8px; border-radius: 8px;
+    border: 1px solid var(--border); cursor: pointer; font-size: 13px; }
+  .trk:hover { border-color: var(--accent); }
+  .trk img { width: 56px; height: 56px; border-radius: 6px; }
+  .trk .id { font: 600 11px ui-monospace, Menlo, monospace; color: var(--muted); }
+  .trk .who { font-weight: 600; }
+  .trk .who.unknown { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Face Recognition</h1>
+  <div class="status"><span id="status">Loading model…</span>
+    · <a href="#" id="syncBtn" title="Add dataset photos prepared since the server started">Update gallery</a></div>
+  <nav>
+    <button data-tab="identify" class="active">Identify</button>
+    <button data-tab="video">Video</button>
+    <button data-tab="enrol">Enrol yourself</button>
+    <button data-tab="people">Enrolled people</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ============================== IDENTIFY ============================== -->
+  <section id="identify" class="active">
+    <div class="grid">
+      <div class="card">
+        <h2>Photo</h2>
+        <div class="drop" id="drop">
+          <strong>Drop a photo here</strong> or click to choose<br>
+          <span style="font-size:13px">One face works best. Front-facing, reasonably lit.</span>
+        </div>
+        <input type="file" id="idFile" accept="image/*" hidden>
+        <div class="photo" id="photo"><img id="photoImg" alt="Uploaded photo"><div class="box" id="box"></div></div>
+      </div>
+      <div class="card">
+        <h2>Result</h2>
+        <div id="result"><p class="empty">Upload a photo to see who the model thinks it is.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== VIDEO ============================== -->
+  <section id="video">
+    <div class="card">
+      <h2>Video surveillance mode</h2>
+      <div class="drop" id="vdrop">
+        <strong>Drop a video here</strong> or click to choose<br>
+        <span style="font-size:13px">MP4 or MOV, up to 300 MB. The first 3 minutes are analysed at about 8 frames per second.</span>
+      </div>
+      <input type="file" id="vFile" accept="video/*" hidden>
+      <div class="scanning" id="vStatus"></div>
+      <div class="vid" id="vid"><video id="vPlayer" controls playsinline></video><div class="scan"></div><canvas id="vCanvas"></canvas></div>
+      <div class="tracks" id="vTracks"></div>
+    </div>
+  </section>
+
+  <!-- ============================== ENROL ============================== -->
+  <section id="enrol">
+    <div class="grid">
+      <div class="card">
+        <h2>Add yourself to the gallery</h2>
+        <form id="enrolForm">
+          <div class="field">
+            <label for="name">Name</label>
+            <input type="text" id="name" maxlength="60" required placeholder="e.g. Alex Smith" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="enrolFiles">Photos of your face</label>
+            <input type="file" id="enrolFiles" accept="image/*" multiple required>
+            <div class="thumbs" id="enrolThumbs"></div>
+          </div>
+          <div class="field">
+            <label class="consent">
+              <input type="checkbox" id="consent">
+              <span>These are photos of me, or of someone who has agreed to be enrolled. I understand a face
+              embedding (biometric data) will be stored on this computer, and I can delete it at any time.</span>
+            </label>
+          </div>
+          <button class="primary" id="enrolBtn" type="submit">Enrol</button>
+          <div class="msg" id="enrolMsg"></div>
+        </form>
+      </div>
+      <div class="card">
+        <h2>How enrolment works</h2>
+        <ul class="tips">
+          <li>Each photo is scanned for a face, which is cropped and aligned exactly like the training images.</li>
+          <li>The trained model turns each face into a 128-number <em>embedding</em>, which is stored in the local database.</li>
+          <li>Identification compares a new photo's embedding to everyone's. <strong>No retraining is needed</strong> to add a person.</li>
+          <li>Best results: <strong>3–10 photos</strong> with different lighting, angles and expressions, one face per photo.</li>
+          <li>Your aligned face crops are kept so the gallery can be rebuilt automatically when a better model is trained.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== PEOPLE ============================== -->
+  <section id="people">
+    <div class="card">
+      <h2>People enrolled through this app</h2>
+      <div id="peopleList"><p class="empty">Loading…</p></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const pretty = (n) => n.replace(/_/g, " ");
+let status = null;
+
+// ---------- tabs
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("active", x === b));
+  document.querySelectorAll("section").forEach((s) => s.classList.toggle("active", s.id === b.dataset.tab));
+  if (b.dataset.tab === "people") loadPeople();
+}));
+
+// ---------- errors from FastAPI come as {detail: string | object | list}
+async function apiError(res) {
+  let d;
+  try { d = (await res.json()).detail; } catch { return `Error ${res.status}`; }
+  if (typeof d === "string") return d;
+  if (d && d.message) return d.message + (d.skipped ? " " + d.skipped.map((s) => `${s.file}: ${s.reason}`).join("; ") : "");
+  if (Array.isArray(d)) return d.map((e) => e.msg).join("; ");
+  return `Error ${res.status}`;
+}
+
+// ---------- status line
+async function loadStatus() {
+  const res = await fetch("/api/status");
+  if (!res.ok) { $("#status").textContent = "Server not ready"; return; }
+  status = await res.json();
+  const thr = status.threshold == null ? "no unknown-threshold yet (run evaluate.py)" : `unknown below ${status.threshold.toFixed(2)}`;
+  $("#status").textContent = `Model: ${status.model} (epoch ${status.epoch}) · ${status.dataset_people.toLocaleString()} dataset people + ${status.user_people} enrolled · ${status.faces.toLocaleString()} faces · ${thr}`;
+}
+
+// ---------- pick up newly prepared dataset photos (e.g. IMDb, while it's still downloading)
+$("#syncBtn").addEventListener("click", async (e) => {
+  e.preventDefault();
+  const b = $("#syncBtn"); if (b.dataset.busy) return;
+  b.dataset.busy = 1; b.textContent = "Updating… (embedding new faces)";
+  const res = await fetch("/api/gallery/sync", { method: "POST" });
+  delete b.dataset.busy;
+  if (!res.ok) { b.textContent = "Update gallery"; alert(await apiError(res)); return; }
+  const r = await res.json();
+  b.textContent = `Updated: +${r.added} faces, −${r.removed}. Update again`;
+  loadStatus();
+});
+
+// ---------- identify
+const drop = $("#drop"), idFile = $("#idFile");
+drop.addEventListener("click", () => idFile.click());
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) identify(e.dataTransfer.files[0]); });
+idFile.addEventListener("change", () => idFile.files[0] && identify(idFile.files[0]));
+document.addEventListener("paste", (e) => {
+  const f = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith("image/"));
+  if (f && $("#identify").classList.contains("active")) identify(f);
+});
+
+async function identify(file) {
+  $("#photo").style.display = "block";
+  $("#photoImg").src = URL.createObjectURL(file);
+  $("#box").style.display = "none";
+  $("#result").innerHTML = '<p class="spinner">Finding the face and comparing…</p>';
+  const fd = new FormData(); fd.append("file", file);
+  const res = await fetch("/api/identify", { method: "POST", body: fd });
+  if (!res.ok) { $("#result").innerHTML = `<p class="msg err">${esc(await apiError(res))}</p>`; return; }
+  const r = await res.json();
+
+  // face box overlay, in % of the image so it scales with the displayed size
+  const [x, y, w, h] = r.box, [W, H] = r.image_size, b = $("#box");
+  Object.assign(b.style, { display: "block", left: `${x / W * 100}%`, top: `${y / H * 100}%`, width: `${w / W * 100}%`, height: `${h / H * 100}%` });
+
+  const d = r.decision, thr = d.threshold;
+  let banner;
+  if (d.accepted && thr != null) banner = `<div class="decision ok">${esc(pretty(d.name))}<small>similarity ${d.score.toFixed(2)} ≥ threshold ${thr.toFixed(2)}</small></div>`;
+  else if (d.accepted) banner = `<div class="decision warn">Best guess: ${esc(pretty(d.name))}<small>similarity ${d.score.toFixed(2)}. No threshold is set, so the model can't say "unknown" yet.</small></div>`;
+  else banner = `<div class="decision warn">Unknown person<small>closest is ${esc(pretty(r.matches[0].name))} at ${d.score.toFixed(2)}, below the threshold of ${thr.toFixed(2)}</small></div>`;
+
+  const many = r.faces_found > 1 ? ` ${r.faces_found} faces found; used the largest.` : "";
+  const rows = r.matches.map((m) => `
+    <div class="match">
+      <img src="/api/faces/${m.thumb_face_id}/image" alt="">
+      <div>
+        <div class="name">${esc(pretty(m.name))}
+          <span class="badge ${m.source === "user" ? "user" : ""}">${m.source === "user" ? "enrolled" : "LFW"} · ${m.n_faces} photo${m.n_faces === 1 ? "" : "s"}</span>
+          <span class="score">${m.score.toFixed(3)}</span></div>
+        <div class="bar"><span style="width:${Math.max(0, m.score) * 100}%"></span>${thr != null ? `<i style="left:${thr * 100}%" title="threshold"></i>` : ""}</div>
+      </div>
+    </div>`).join("");
+  $("#result").innerHTML = `
+    <div class="seen"><img src="${r.model_view}" alt="Aligned face"><p>What the model sees: the detected face, aligned and cropped like the training images.${many}</p></div>
+    ${banner}
+    <div><strong style="font-size:13px">Top 5 by cosine similarity</strong>${rows}</div>`;
+}
+
+// ---------- enrol
+$("#enrolFiles").addEventListener("change", (e) => {
+  $("#enrolThumbs").innerHTML = [...e.target.files].map((f) => `<img src="${URL.createObjectURL(f)}" alt="">`).join("");
+});
+$("#enrolForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = $("#enrolMsg"), btn = $("#enrolBtn"), files = $("#enrolFiles").files;
+  if (!$("#consent").checked) { msg.className = "msg err"; msg.textContent = "Please confirm consent first."; return; }
+  const fd = new FormData();
+  fd.append("name", $("#name").value);
+  fd.append("consent", "true");
+  [...files].forEach((f) => fd.append("files", f));
+  btn.disabled = true; msg.className = "msg"; msg.textContent = `Processing ${files.length} photo(s)…`;
+  const res = await fetch("/api/enroll", { method: "POST", body: fd });
+  btn.disabled = false;
+  if (!res.ok) { msg.className = "msg err"; msg.textContent = await apiError(res); return; }
+  const r = await res.json();
+  const extra = [...r.skipped.map((s) => `${s.file}: ${s.reason}`), ...r.warnings];
+  msg.className = "msg ok";
+  msg.innerHTML = `Enrolled <strong>${esc(r.name)}</strong> with ${r.added} face${r.added === 1 ? "" : "s"}. Try them on the Identify tab.` +
+    (extra.length ? `<br><span style="color:var(--warn)">${extra.map(esc).join("<br>")}</span>` : "");
+  $("#enrolForm").reset(); $("#enrolThumbs").innerHTML = "";
+  loadStatus();
+});
+
+// ---------- people
+async function loadPeople() {
+  const res = await fetch("/api/people?source=user");
+  const list = await res.json();
+  if (!list.length) { $("#peopleList").innerHTML = '<p class="empty">Nobody yet. Use "Enrol yourself" to add someone.</p>'; return; }
+  $("#peopleList").innerHTML = list.map((p) => `
+    <div class="person">
+      <img src="/api/faces/${p.thumb_face_id}/image" alt="">
+      <div><strong>${esc(p.name)}</strong><div class="meta">${p.n_faces} photo${p.n_faces === 1 ? "" : "s"} · enrolled ${new Date(p.created).toLocaleString()}</div></div>
+      <button class="danger" data-id="${p.id}" data-name="${esc(p.name)}">Delete</button>
+    </div>`).join("");
+  document.querySelectorAll("#peopleList button.danger").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm(`Delete ${b.dataset.name} and their stored photos? This can't be undone.`)) return;
+    const r = await fetch(`/api/people/${b.dataset.id}`, { method: "DELETE" });
+    if (r.ok) { loadPeople(); loadStatus(); } else alert(await apiError(r));
+  }));
+}
+
+// ---------- video: upload -> server analysis -> playback with a spy-style overlay
+const vdrop = $("#vdrop"), vFile = $("#vFile"), player = $("#vPlayer"), cv = $("#vCanvas"), ctx = cv.getContext("2d");
+let V = null;  // analysis result: {frame_size, tracks: [{id, name, accepted, score, detections: [{t, box}]}]}
+vdrop.addEventListener("click", () => vFile.click());
+vdrop.addEventListener("dragover", (e) => { e.preventDefault(); vdrop.classList.add("over"); });
+vdrop.addEventListener("dragleave", () => vdrop.classList.remove("over"));
+vdrop.addEventListener("drop", (e) => { e.preventDefault(); vdrop.classList.remove("over"); if (e.dataTransfer.files[0]) analyseVideo(e.dataTransfer.files[0]); });
+vFile.addEventListener("change", () => vFile.files[0] && analyseVideo(vFile.files[0]));
+
+async function analyseVideo(file) {
+  V = null; $("#vTracks").innerHTML = ""; $("#vid").style.display = "block";
+  player.src = URL.createObjectURL(file);
+  const st = $("#vStatus"); let dots = 0;
+  const timer = setInterval(() => { st.textContent = "▮ SCANNING FOOTAGE" + ".".repeat(dots++ % 4); }, 300);
+  const fd = new FormData(); fd.append("file", file);
+  const res = await fetch("/api/video", { method: "POST", body: fd });
+  clearInterval(timer);
+  if (!res.ok) { st.textContent = "✖ " + (await apiError(res)); return; }
+  V = await res.json();
+  const known = V.tracks.filter((t) => t.accepted).length;
+  st.textContent = `▮ ANALYSIS COMPLETE · ${V.tracks.length} SUBJECT(S) · ${known} IDENTIFIED · PRESS PLAY`;
+  $("#vTracks").innerHTML = V.tracks.map((t) => `
+    <div class="trk" data-t="${t.detections[0].t}">
+      <img src="${t.thumb}" alt="">
+      <div><div class="id">SUBJECT ${String(t.id).padStart(2, "0")} · ${fmtT(t.detections[0].t)}–${fmtT(t.detections.at(-1).t)}</div>
+        <div class="who ${t.accepted ? "" : "unknown"}">${t.accepted ? esc(pretty(t.name)) : "UNKNOWN"}</div>
+        <div class="id">${t.accepted ? "match" : "closest: " + esc(pretty(t.matches[0]?.name || "—"))} ${(t.score ?? 0).toFixed(2)}</div></div>
+    </div>`).join("");
+  document.querySelectorAll(".trk").forEach((el) => el.addEventListener("click", () => { player.currentTime = +el.dataset.t; player.play(); }));
+}
+const fmtT = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+
+// Box of a track at time t, interpolated between the ~8 analysed frames per second. null = not visible.
+function boxAt(tr, t) {
+  const d = tr.detections;
+  if (t < d[0].t - 0.05 || t > d.at(-1).t + 0.3) return null;
+  let i = d.findIndex((x) => x.t > t);
+  if (i === -1) return d.at(-1).box;
+  if (i === 0) return d[0].box;
+  const a = d[i - 1], b = d[i];
+  if (b.t - a.t > 1.0) return t - a.t < 0.3 ? a.box : null;  // gap in the track: face was lost
+  const k = (t - a.t) / (b.t - a.t);
+  return a.box.map((v, j) => v + (b.box[j] - v) * k);
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  if (!V || !$("#video").classList.contains("active")) return;
+  const dpr = window.devicePixelRatio || 1, W = player.clientWidth, H = player.clientHeight;
+  if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  const t = player.currentTime, s = W / V.frame_size[0];               // frame px -> screen px
+  const vs = player.videoWidth / V.frame_size[0];                     // frame px -> video px (for zoom)
+  const mono = "600 11px ui-monospace, Menlo, monospace";
+  const visible = V.tracks.map((tr) => ({ tr, b: boxAt(tr, t) })).filter((x) => x.b);
+
+  // HUD
+  ctx.font = mono; ctx.fillStyle = "#ff4d4d";
+  if (Math.floor(t * 2) % 2 === 0 || player.paused) ctx.fillText("● REC", 12, 20);
+  ctx.fillStyle = "#3dff8a"; ctx.fillText(fmtT(t), 60, 20);
+  ctx.textAlign = "right"; ctx.fillText(`TRACKING ${visible.length}`, W - 12, 20); ctx.textAlign = "left";
+
+  visible.forEach(({ tr, b }, n) => {
+    const col = tr.accepted ? "#3dff8a" : "#ff4d4d";
+    const age = t - tr.detections[0].t;
+    let [x, y, w, h] = b.map((v) => v * s);
+    const pad = w * 0.6 * Math.max(0, 1 - age / 0.6);                 // lock-on: brackets start wide and close in
+    x -= pad; y -= pad; w += 2 * pad; h += 2 * pad;
+    const cx = x + w / 2, cy = y + h / 2, L = Math.min(w, h) * 0.25;
+
+    // crosshair lines to the edges
+    ctx.strokeStyle = col; ctx.globalAlpha = 0.25; ctx.setLineDash([4, 6]); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(x, cy); ctx.moveTo(x + w, cy); ctx.lineTo(W, cy);
+    ctx.moveTo(cx, 0); ctx.lineTo(cx, y); ctx.moveTo(cx, y + h); ctx.lineTo(cx, H); ctx.stroke();
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+
+    // corner brackets
+    ctx.lineWidth = 2; ctx.beginPath();
+    for (const [px, py, dx, dy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) {
+      ctx.moveTo(px + dx * L, py); ctx.lineTo(px, py); ctx.lineTo(px, py + dy * L);
+    }
+    ctx.stroke();
+
+    // label: subject id, name typed out letter by letter, confidence
+    const full = tr.accepted ? pretty(tr.name).toUpperCase() : "UNKNOWN SUBJECT";
+    const name = full.slice(0, Math.floor(age * 22)) + (age * 22 < full.length && Math.floor(t * 4) % 2 ? "▌" : "");
+    const lines = [`SUBJECT ${String(tr.id).padStart(2, "0")}`, name, tr.accepted ? `MATCH ${Math.round(tr.score * 100)}%` : "NO MATCH IN DATABASE"];
+    ctx.font = mono; const lw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 12;
+    const ly = Math.min(y + h + 6, H - 48);
+    const lx = Math.max(4, Math.min(x, W - Math.min(140, W * 0.22) - 24 - lw));  // keep clear of the zoom panels
+    ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(lx, ly, lw, 46);
+    ctx.fillStyle = col; lines.forEach((l, i) => ctx.fillText(l, lx + 6, ly + 13 + i * 14));
+  });
+
+  // zoom insets (right side, up to 3), drawn last so nothing covers them
+  visible.forEach(({ tr, b }, n) => {
+    const col = tr.accepted ? "#3dff8a" : "#ff4d4d";
+    if (n < 3 && player.videoWidth) {
+      const Z = Math.min(140, W * 0.22), zx = W - Z - 12, zy = 32 + n * (Z + 26);
+      const [bx, by, bw, bh] = b, m = 0.35;
+      ctx.drawImage(player, (bx - bw * m) * vs, (by - bh * m) * vs, bw * (1 + 2 * m) * vs, bh * (1 + 2 * m) * vs, zx, zy, Z, Z);
+      ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.strokeRect(zx, zy, Z, Z);
+      ctx.globalAlpha = 0.5; ctx.fillStyle = col; ctx.fillRect(zx, zy + ((t * 70) % Z), Z, 2); ctx.globalAlpha = 1;  // moving scan line
+      ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(zx, zy + Z, Z, 18);
+      ctx.fillStyle = col; ctx.fillText(`ENHANCE · S${String(tr.id).padStart(2, "0")}`, zx + 5, zy + Z + 13);
+    }
+  });
+}
+requestAnimationFrame(draw);
+
+loadStatus();
+</script>
+</body>
+</html>
