@@ -1,4 +1,7 @@
-"""Add the IMDb part of IMDB-WIKI to the gallery: ~20k named actors, photos up to ~2015.
+"""Add IMDB-WIKI to the gallery: named people with photos up to ~2015.
+
+    --part imdb   ~20k actors from IMDb (the default)
+    --part wiki   ~20k+ people from Wikipedia, mostly 1-3 photos each
 
 Source: https://data.vision.ee.ethz.ch/cvl/rrothe/imdb-wiki/ (Rothe et al., 2015).
 Licence: academic research only. Copyright stays with the original owners.
@@ -16,10 +19,14 @@ Steps
            Embed each person's photos with the trained model, and delete any
            photo that doesn't resemble the rest of that person's photos.
 
+The WIKI part is small (wiki_crop.tar, 0.8 GB) and its metadata is inside the
+archive, so it is downloaded to disk, read locally, then deleted.
+
 Usage:
     .venv/bin/python scripts/prepare_imdb.py --meta-only   # step 1 + counts
     .venv/bin/python scripts/prepare_imdb.py               # steps 1-3
     .venv/bin/python scripts/prepare_imdb.py --clean-only  # step 3 again
+    .venv/bin/python scripts/prepare_imdb.py --part wiki   # Wikipedia part -> data/wiki/faces
 
 Re-running skips photos already saved. The stream itself restarts from the
 beginning, because a tar stream can't be resumed partway.
@@ -46,6 +53,7 @@ from facerec.download import SSL_CTX, UA, fetch, safe_extract
 from facerec.faces import find_and_align, load_calibration
 
 ROOT = Path(__file__).resolve().parents[1]
+PART = "imdb"  # set from --part in main(): "imdb" or "wiki"
 OUT = ROOT / "data" / "imdb"
 FACES = OUT / "faces"
 BASE = "https://data.vision.ee.ethz.ch/cvl/rrothe/imdb-wiki/static/"
@@ -58,15 +66,19 @@ def folder_name(name: str) -> str:
 
 def load_meta(cap: int, min_score: float) -> dict[str, tuple[str, str]]:
     """Choose photos. Returns {tar path: (person folder, output filename)}."""
-    mat = OUT / "imdb.mat"
+    mat = OUT / f"{PART}.mat"
     if not mat.exists():
         OUT.mkdir(parents=True, exist_ok=True)
-        tar = OUT / "imdb_meta.tar"
-        fetch(BASE + "imdb_meta.tar", tar)
-        safe_extract(tar, OUT / "_meta")
-        next((OUT / "_meta").rglob("imdb.mat")).rename(mat)
-        tar.unlink()
-    m = scipy.io.loadmat(mat)["imdb"][0, 0]
+        if PART == "imdb":
+            tar = OUT / "imdb_meta.tar"
+            fetch(BASE + "imdb_meta.tar", tar)
+            safe_extract(tar, OUT / "_meta")
+            next((OUT / "_meta").rglob("imdb.mat")).rename(mat)
+            tar.unlink()
+        else:  # wiki: the metadata file is inside the photo archive
+            with tarfile.open(wiki_tar()) as tf:
+                mat.write_bytes(tf.extractfile("wiki_crop/wiki.mat").read())
+    m = scipy.io.loadmat(mat)[PART][0, 0]
     paths = [p[0] for p in m["full_path"][0]]
     names = [n[0] if len(n) else "" for n in m["name"][0]]
     score, second, year = m["face_score"][0], m["second_face_score"][0], m["photo_taken"][0]
@@ -84,7 +96,7 @@ def load_meta(cap: int, min_score: float) -> dict[str, tuple[str, str]]:
             continue
         items.sort(reverse=True)  # newest first, then most confident face
         for i, (y, _, p) in enumerate(items[:cap]):
-            keep[f"imdb_crop/{p}"] = (folder, f"{y}_{i:02d}.jpg")
+            keep[f"{PART}_crop/{p}"] = (folder, f"{y}_{i:02d}.jpg")
     print(f"metadata: {len(paths)} photos, {len(by_person)} people with usable photos -> keeping {len(keep)} photos (cap {cap})")
     return keep
 
@@ -100,15 +112,15 @@ def work(job: tuple[bytes, str, str]) -> int:
 
         cv2.setNumThreads(1)
         _cal = load_calibration()
-    data, folder, fname = job
+    data, faces, folder, fname = job
     try:
         frame, _, _ = find_and_align(Image.open(io.BytesIO(data)).convert("RGB"), _cal)
     except Exception:  # noqa: BLE001  (corrupt image)
         return 0
     if frame is None:
         return 0
-    (FACES / folder).mkdir(parents=True, exist_ok=True)
-    frame.save(FACES / folder / fname, "JPEG", quality=88)
+    (faces / folder).mkdir(parents=True, exist_ok=True)
+    frame.save(faces / folder / fname, "JPEG", quality=88)
     return 1
 
 
@@ -132,7 +144,7 @@ def stream(keep: dict, workers: int) -> None:
                     for member in tf:  # sequential: "r|" mode reads the stream once, front to back
                         if member.isfile() and member.name in todo:
                             folder, fname = todo[member.name]
-                            yield tf.extractfile(member).read(), folder, fname
+                            yield tf.extractfile(member).read(), FACES, folder, fname
                         # next header = this member's data start + its size rounded up to 512-byte blocks
                         pos = base + member.offset_data + -(-member.size // 512) * 512
                         members += 1
@@ -154,6 +166,34 @@ def stream(keep: dict, workers: int) -> None:
     with Pool(workers) as pool:
         saved = sum(pool.imap_unordered(work, jobs(), chunksize=16))
     print(f"stream done: {saved} faces saved in {(time.perf_counter() - t0) / 60:.0f} min")
+
+
+def wiki_tar() -> Path:
+    """Download wiki_crop.tar (0.8 GB) once; it is deleted after processing."""
+    tar = OUT / "wiki_crop.tar"
+    if not tar.exists():
+        OUT.mkdir(parents=True, exist_ok=True)
+        fetch(BASE + "wiki_crop.tar", tar)
+    return tar
+
+
+def from_local_tar(keep: dict, workers: int) -> None:
+    """WIKI: process the chosen photos from the downloaded archive."""
+    todo = {k: v for k, v in keep.items() if not (FACES / v[0] / v[1]).exists()}
+    print(f"reading {wiki_tar().name}; {len(todo)} photos to process")
+    t0 = time.perf_counter()
+
+    def jobs():
+        with tarfile.open(wiki_tar()) as tf:
+            for member in tf:
+                if member.isfile() and member.name in todo:
+                    folder, fname = todo[member.name]
+                    yield tf.extractfile(member).read(), FACES, folder, fname
+
+    with Pool(workers) as pool:
+        saved = sum(pool.imap_unordered(work, jobs(), chunksize=16))
+    print(f"done: {saved} faces saved in {(time.perf_counter() - t0) / 60:.0f} min")
+    wiki_tar().unlink()  # don't keep the archive
 
 
 def clean(ckpt: Path, min_sim: float) -> None:
@@ -188,21 +228,28 @@ def clean(ckpt: Path, min_sim: float) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--part", choices=["imdb", "wiki"], default="imdb", help="which half of IMDB-WIKI")
     p.add_argument("--cap", type=int, default=10, help="max photos per person (newest first)")
     p.add_argument("--min-score", type=float, default=2.0, help="min face-detector confidence in the metadata")
     p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
-    p.add_argument("--ckpt", type=Path, default=ROOT / "runs" / "celeba_arcface" / "best.pt", help="model used for cleaning")
+    p.add_argument("--ckpt", type=Path, default=ROOT / "runs" / "lm_arcface" / "best.pt", help="model used for cleaning")
     p.add_argument("--min-sim", type=float, default=0.3, help="cleaning: drop photos less similar than this")
     p.add_argument("--meta-only", action="store_true")
     p.add_argument("--clean-only", action="store_true")
     args = p.parse_args()
+    global PART, OUT, FACES
+    PART, OUT = args.part, ROOT / "data" / args.part
+    FACES = OUT / "faces"
 
     load_calibration()  # create calibration before workers start
     if not args.clean_only:
         keep = load_meta(args.cap, args.min_score)
         if args.meta_only:
             return
-        stream(keep, args.workers)
+        if PART == "imdb":
+            stream(keep, args.workers)
+        else:
+            from_local_tar(keep, args.workers)
     clean(args.ckpt, args.min_sim)
     people = [d for d in FACES.iterdir() if d.is_dir()]
     print(f"Total: {sum(len(list(d.glob('*.jpg'))) for d in people)} faces of {len(people)} people in {FACES}")

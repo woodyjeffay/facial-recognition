@@ -204,7 +204,7 @@ async def live(ws: WebSocket):
         pass
 
 
-GALLERY_SOURCES = (LFW_IMAGES, ROOT / "data" / "imdb" / "faces")
+GALLERY_SOURCES = (LFW_IMAGES, ROOT / "data" / "imdb" / "faces", ROOT / "data" / "wiki" / "faces")
 _sync_lock = asyncio.Lock()
 
 
