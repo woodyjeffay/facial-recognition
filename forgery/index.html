@@ -1,0 +1,86 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Forgery Generator</title></head>
+<body>
+<h1>Forgery Generator</h1>
+<p>Draw something (a person works best), then forge it.</p>
+
+<canvas id="c" width="256" height="256" style="border:1px solid black"></canvas><br>
+Colour <input type="color" id="colour" value="#000000">
+Size <input type="range" id="size" min="1" max="30" value="4">
+<button id="clear">Clear</button>
+Photo <input type="file" id="photo" accept="image/*">
+Show every <input type="number" id="every" value="5" min="1" size="3"> iterations
+<button id="forge">Forge</button>
+
+<p id="status"></p>
+<div id="steps"></div>
+<h2>Final</h2>
+<img id="final" width="384" height="384" alt="">
+
+<script>
+const c = document.getElementById("c"), ctx = c.getContext("2d");
+function clear() { ctx.fillStyle = "white"; ctx.fillRect(0, 0, c.width, c.height); }
+clear();
+
+let drawing = false, last = null;
+function pos(e) { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+c.onpointerdown = e => { drawing = true; last = pos(e); c.setPointerCapture(e.pointerId); };
+c.onpointerup = () => { drawing = false; };
+c.onpointermove = e => {
+  if (!drawing) return;
+  const p = pos(e);
+  ctx.strokeStyle = document.getElementById("colour").value;
+  ctx.lineWidth = document.getElementById("size").value;
+  ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(...p); ctx.stroke();
+  last = p;
+};
+document.getElementById("clear").onclick = clear;
+
+// Upload a photo: crop it to a square and put it on the canvas (you can draw over it).
+document.getElementById("photo").onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    const s = Math.min(img.width, img.height);
+    clear();
+    ctx.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(img.src);
+  };
+  img.src = URL.createObjectURL(file);
+  e.target.value = "";  // so choosing the same file again still triggers
+};
+
+document.getElementById("forge").onclick = async () => {
+  const status = document.getElementById("status"), steps = document.getElementById("steps");
+  const final = document.getElementById("final");
+  steps.innerHTML = ""; final.removeAttribute("src"); status.textContent = "Forging...";
+  const res = await fetch("/forge", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({image: c.toDataURL(), every: +document.getElementById("every").value}),
+  });
+  const reader = res.body.getReader(), dec = new TextDecoder();
+  let buf = "";
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, {stream: true});
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const f = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+      const img = new Image(128, 128); img.src = f.image;
+      img.title = `iteration ${f.iter}: discriminator says ${(f.p_real * 100).toFixed(0)}% real`;
+      steps.append(img, " ");
+      status.textContent = `Iteration ${f.iter}: discriminator says ${(f.p_real * 100).toFixed(0)}% real (fooled at ${(f.threshold * 100).toFixed(0)}%)`;
+      if (f.done) {
+        final.src = f.image;
+        status.textContent += f.fooled ? " - discriminator fooled. Done." : " - gave up, discriminator never fooled.";
+      }
+    }
+  }
+};
+</script>
+</body>
+</html>
