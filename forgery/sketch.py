@@ -20,6 +20,50 @@ def _wobble(img: np.ndarray, strength: float) -> np.ndarray:
                      borderMode=cv2.BORDER_REPLICATE)
 
 
+def simple_drawing(painting: np.ndarray) -> np.ndarray:
+    """What people actually draw: a few big shapes, outlined, maybe filled flat.
+
+    The painting is shrunk, split into 3-6 colour regions (k-means), the region
+    borders are smoothed, and only those borders become strokes. Detail inside a
+    region (eyes, folds) is lost, so the generator has to invent it.
+    """
+    h, w = painting.shape[:2]
+    n = int(rng.integers(16, 33))
+    small = cv2.resize(painting, (n, n), interpolation=cv2.INTER_AREA)
+    small = cv2.bilateralFilter(small, 5, 50, 5)
+    k = int(rng.integers(3, 7))
+    px = small.reshape(-1, 3).astype(np.float32)
+    _, labels, centers = cv2.kmeans(px, k, None, (cv2.TERM_CRITERIA_MAX_ITER, 10, 1.0), 1, cv2.KMEANS_PP_CENTERS)
+    labels = labels.reshape(n, n)
+    # Smooth region shapes: upsample each region's mask with blur, take the argmax.
+    masks = np.stack([cv2.GaussianBlur(cv2.resize((labels == i).astype(np.float32), (w, h),
+                                                  interpolation=cv2.INTER_LINEAR), (0, 0), w / 40)
+                      for i in range(k)])
+    region = masks.argmax(0).astype(np.uint8)
+    region = _wobble(region, rng.uniform(1, 4))  # nearest-ish: labels stay integers after rounding
+    region = np.clip(np.rint(region), 0, k - 1).astype(np.uint8)
+
+    t = int(rng.integers(2, 5))
+    edges = cv2.morphologyEx(region, cv2.MORPH_GRADIENT, np.ones((t, t), np.uint8)) > 0
+    keep = cv2.resize((rng.random((4, 4)) > 0.1).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
+    edges &= keep.astype(bool)
+
+    if rng.random() < 0.4:
+        out = np.full_like(painting, 255)
+    else:
+        pal = centers.astype(np.float32)
+        pal = np.clip(pal * rng.uniform(1.0, 1.5) + rng.uniform(0, 60), 0, 255)  # brighter, like crayons
+        out = pal[region].astype(np.uint8)
+    ink = np.array([0, 0, 0], np.uint8) if rng.random() < 0.8 else rng.integers(0, 120, 3).astype(np.uint8)
+    out[edges] = ink
+    return out
+
+
+def training_drawing(painting: np.ndarray) -> np.ndarray:
+    """Mostly simple shape drawings, sometimes the busier edge drawing."""
+    return simple_drawing(painting) if rng.random() < 0.75 else crude_drawing(painting)
+
+
 def crude_drawing(painting: np.ndarray) -> np.ndarray:
     """painting: HxWx3 uint8 RGB -> crude drawing, same shape, uint8 RGB."""
     h, w = painting.shape[:2]

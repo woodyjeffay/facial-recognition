@@ -71,12 +71,15 @@ document.getElementById("forge").onclick = async () => {
     while ((i = buf.indexOf("\n")) >= 0) {
       const f = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
       const img = new Image(128, 128); img.src = f.image;
-      img.title = `iteration ${f.iter}: discriminator says ${(f.p_real * 100).toFixed(0)}% real`;
+      img.title = `iteration ${f.iter}: judge says ${(f.p_real * 100).toFixed(0)}% real`;
       steps.append(img, " ");
-      status.textContent = `Iteration ${f.iter}: discriminator says ${(f.p_real * 100).toFixed(0)}% real (fooled at ${(f.threshold * 100).toFixed(0)}%)`;
+      status.textContent = `Iteration ${f.iter}: judge says ${(f.p_real * 100).toFixed(0)}% real (fooled at ${(f.threshold * 100).toFixed(0)}%)`;
       if (f.done) {
-        final.src = f.image;
-        status.textContent += f.fooled ? " - discriminator fooled. Done." : " - gave up, discriminator never fooled.";
+        final.src = f.best_image;
+        const why = {fooled: "the judge was fooled", plateau: "the judge stopped seeing improvement",
+                     limit: "reached the iteration limit"}[f.reason];
+        status.textContent = `Stopped at iteration ${f.iter}: ${why}. Final = iteration ${f.best_iter}, ` +
+          `which the judge rated ${(f.best_p * 100).toFixed(0)}% real (real paintings score ${(f.threshold * 100).toFixed(0)}%+).`;
       }
     }
   }

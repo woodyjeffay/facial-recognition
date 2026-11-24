@@ -64,8 +64,15 @@ class Discriminator(nn.Module):
             sn(nn.Conv2d(c * 8, 1, 4, 1, 1)),                               # 14
         )
 
-    def forward(self, x):
-        return self.net(x)
+    def forward(self, x, feats=False):
+        """Patch logits; with feats=True also the activations after each LeakyReLU
+        (used for the feature-matching loss)."""
+        fs = []
+        for layer in self.net:
+            x = layer(x)
+            if isinstance(layer, nn.LeakyReLU):
+                fs.append(x)
+        return (x, fs) if feats else x
 
     @torch.no_grad()
     def p_real(self, x):
