@@ -37,7 +37,7 @@ import struct
 import time
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
@@ -229,8 +229,12 @@ async def gallery_sync():
 
 @app.post("/api/video")
 async def video(file: UploadFile = File(...)):
-    """Analyse a whole video: face tracks with per-frame boxes and a name per track.
-    Processed at ~8 frames/s, up to the first 3 minutes."""
+    """Analyse a whole video before it is played back: face tracks with per-frame
+    boxes and a name per track. Processed at ~8 frames/s, up to the first 3 minutes.
+
+    The answer is streamed as JSON lines so the page can show a progress bar:
+    {"progress": 0.42} ... then {"result": {...}} (or {"error": "..."}).
+    """
     suffix = Path(file.filename or "v.mp4").suffix.lower()[:8] or ".mp4"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:  # OpenCV needs a real file
         size = 0
@@ -240,16 +244,48 @@ async def video(file: UploadFile = File(...)):
                 Path(tmp.name).unlink(missing_ok=True)
                 raise HTTPException(413, "Video larger than 300 MB")
             tmp.write(chunk)
-    try:
-        # heavy work in a thread so the server stays responsive
-        return await asyncio.to_thread(
-            process_video, Path(tmp.name), state["embedder"], state["gallery"],
-            state["aligner"], state["threshold"], state["method"],
-        )
-    except ValueError as e:
-        raise HTTPException(415, str(e))
-    finally:
-        Path(tmp.name).unlink(missing_ok=True)  # never keep uploaded videos
+    path = Path(tmp.name)
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+    cancelled = False
+
+    def progress(done: float, total: float) -> None:
+        if cancelled:  # the browser went away: stop analysing
+            raise InterruptedError
+        loop.call_soon_threadsafe(queue.put_nowait, {"progress": round(min(1.0, done / max(total, 1e-6)), 3)})
+
+    def work() -> None:
+        try:
+            result = process_video(path, state["embedder"], state["gallery"], state["aligner"],
+                                   state["threshold"], state["method"], progress=progress)
+            msg = {"result": result}
+        except InterruptedError:
+            msg = None
+        except ValueError as e:
+            msg = {"error": str(e)}
+        except Exception as e:  # report instead of silently dropping the stream
+            msg = {"error": f"analysis failed: {e}"}
+        finally:
+            path.unlink(missing_ok=True)  # never keep uploaded videos
+        loop.call_soon_threadsafe(queue.put_nowait, msg)
+
+    async def stream():
+        nonlocal cancelled
+        task = asyncio.create_task(asyncio.to_thread(work))  # heavy work in a thread so the server stays responsive
+        try:
+            while True:
+                msg = await queue.get()
+                if msg is None:
+                    break
+                yield json.dumps(msg) + "\n"
+                if "progress" not in msg:
+                    break
+        finally:
+            cancelled = True
+            await task
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
 @app.post("/api/enroll")

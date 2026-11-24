@@ -141,7 +141,7 @@
         <button class="primary" id="liveVideoBtn">Choose a video</button>
         <button class="primary" id="liveCamBtn">Start webcam</button>
         <button class="danger" id="liveStopBtn" style="display:none">Stop</button>
-        <span class="empty" style="font-size:13px">The video loops while it's analysed; brackets lock on as faces are found and recognised. Everything is processed on this computer.</span>
+        <span class="empty" style="font-size:13px">A video is scanned from start to finish first, then played back with every face tracked and named. The webcam is analysed live. Everything is processed on this computer.</span>
       </div>
       <input type="file" id="vFile" accept="video/*" hidden>
       <div class="scanning" id="vStatus"></div>
@@ -351,48 +351,90 @@ const COL = { ok: "#3dff8a", unknown: "#ff4d4d", acquiring: "#ffcc33" };
 const L = {
   mode: null,        // "video" | "webcam" | null
   ws: null,
-  frames: [],        // video mode: [{t, faces}] in time order, recorded during the first loop
+  frames: [],        // video mode: [{t, faces}] in time order, from the full scan
   info: new Map(),   // track id -> latest {name, accepted, score, closest, hits, firstT, thumb}
   latest: null,      // webcam mode: newest {faces, at}
-  firstLoopDone: false, lastT: 0, sendW: 640, stream: null, running: false,
+  sendW: 640, stream: null, running: false, abort: null,
 };
 
 function liveStatus(text) { $("#vStatus").textContent = text; }
 
 async function startLive(mode, src) {
   stopLive();
-  Object.assign(L, { mode, frames: [], info: new Map(), latest: null, firstLoopDone: false, lastT: 0, running: true });
+  if (mode === "video") return scanVideo(src);
+  Object.assign(L, { mode, frames: [], info: new Map(), latest: null, running: true });
   $("#vid").style.display = "block"; $("#vTracks").innerHTML = ""; $("#liveStopBtn").style.display = "";
   if (mode === "webcam") {
     try { L.stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false }); }
     catch (e) { liveStatus("✖ Camera not available: " + e.message); L.running = false; return; }
     player.srcObject = L.stream; player.loop = false;
     await player.play().catch(() => {});
-  } else {
-    // Hold the video on its first frame until the server has answered once. The first
-    // frame is slow (the model warms up), and the video shouldn't run ahead meanwhile.
-    player.srcObject = null; player.src = src; player.loop = true;
-    await new Promise((ok) => player.readyState >= 2 ? ok() : player.addEventListener("loadeddata", ok, { once: true }));
-    player.pause(); player.currentTime = 0;
   }
   liveStatus("▮ CONNECTING · WARMING UP MODEL");
   const proto = location.protocol === "https:" ? "wss" : "ws";
   L.ws = new WebSocket(`${proto}://${location.host}/ws/live`);
   L.ws.binaryType = "arraybuffer";
-  L.ws.onopen = async () => {
-    if (mode === "video") {
-      const r = await sendFrame(0);  // warm-up on the first frame, then play
-      if (r) handleResult(r);
-      await player.play().catch(() => {});
+  L.ws.onopen = () => { liveStatus("▮ LIVE FEED · SCANNING"); pump(); };
+  L.ws.onclose = () => { if (L.running) liveStatus("✖ Connection to server lost"); };
+}
+
+// ---------- VIDEO FILE: scan the whole video on the server first, then play it back.
+// /api/video streams JSON lines: {"progress": 0..1} while it works, then {"result": {...}}.
+// The result is turned into the same frames/info the overlay already draws from.
+async function scanVideo(file) {
+  Object.assign(L, { mode: "video", frames: [], info: new Map(), latest: null, running: true, abort: new AbortController() });
+  $("#vid").style.display = "none"; $("#vTracks").innerHTML = ""; $("#liveStopBtn").style.display = "";
+  player.srcObject = null; player.src = URL.createObjectURL(file); player.loop = true; player.pause();
+  liveStatus("▮ UPLOADING FOOTAGE");
+  const fd = new FormData(); fd.append("file", file);
+  let result = null;
+  try {
+    const res = await fetch("/api/video", { method: "POST", body: fd, signal: L.abort.signal });
+    if (!res.ok) throw new Error(await apiError(res));
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const msg = JSON.parse(buf.slice(0, nl)); buf = buf.slice(nl + 1);
+        if (msg.error) throw new Error(msg.error);
+        if (msg.progress != null) liveStatus(`▮ SCANNING FOOTAGE · ${Math.round(msg.progress * 100)}% ${"█".repeat(Math.round(msg.progress * 20)).padEnd(20, "░")}`);
+        if (msg.result) result = msg.result;
+      }
     }
-    liveStatus(mode === "webcam" ? "▮ LIVE FEED · SCANNING" : "▮ SCANNING FOOTAGE · FIRST PASS");
-    pump();
-  };
-  L.ws.onclose = () => { if (L.running && !(mode === "video" && L.firstLoopDone)) liveStatus("✖ Connection to server lost"); };
+  } catch (e) {
+    if (e.name !== "AbortError") { liveStatus("✖ " + e.message); $("#liveStopBtn").style.display = "none"; }
+    L.running = false; return;
+  }
+  if (!result || !L.running) return;
+
+  // tracks -> frames [{t, faces:[{id, box}]}] in time order, and info per track
+  L.sendW = result.frame_size ? result.frame_size[0] : player.videoWidth;
+  const byT = new Map();
+  for (const tr of result.tracks) {
+    const best = tr.matches && tr.matches[0];
+    L.info.set(tr.id, { id: tr.id, name: tr.name, accepted: tr.accepted, score: tr.score,
+      closest: best ? best.name : null, hits: tr.detections.length, firstT: tr.detections[0].t, thumb: tr.thumb });
+    for (const d of tr.detections) {
+      if (!byT.has(d.t)) byT.set(d.t, []);
+      byT.get(d.t).push({ id: tr.id, box: d.box });
+    }
+  }
+  L.frames = [...byT.entries()].sort((a, b) => a[0] - b[0]).map(([t, faces]) => ({ t, faces }));
+  renderTrackList();
+  const n = [...L.info.values()].filter((i) => i.accepted).length;
+  liveStatus(`▮ ANALYSIS COMPLETE · ${L.info.size} SUBJECT(S) · ${n} IDENTIFIED${result.duration > 180 ? " · FIRST 3 MIN ONLY" : ""} · PLAYBACK`);
+  $("#vid").style.display = "block";
+  player.currentTime = 0;
+  await player.play().catch(() => {});
 }
 
 function stopLive() {
   L.running = false;
+  if (L.abort) { L.abort.abort(); L.abort = null; }
   if (L.ws) { L.ws.onclose = null; L.ws.close(); L.ws = null; }
   if (L.stream) { L.stream.getTracks().forEach((t) => t.stop()); L.stream = null; }
   player.pause(); player.srcObject = null;
@@ -402,12 +444,9 @@ function stopLive() {
 // Send one frame, wait for the reply, repeat (at most ~8 per second)
 async function pump() {
   while (L.running && L.ws && L.ws.readyState === 1) {
-    if (L.mode === "video" && L.firstLoopDone) { L.ws.close(); return; }  // analysis complete; replay from memory
     const start = performance.now();
     if (player.readyState >= 2 && !player.paused) {
-      const t = L.mode === "webcam" ? performance.now() / 1000 : player.currentTime;
-      if (L.mode === "video" && t < L.lastT - 0.5) { finishFirstLoop(); continue; }  // video wrapped round
-      L.lastT = t;
+      const t = performance.now() / 1000;
       const r = await sendFrame(t);
       if (r) handleResult(r);
     }
@@ -432,17 +471,10 @@ function handleResult(r) {
     const prev = L.info.get(f.id);
     L.info.set(f.id, { ...f, firstT: prev ? prev.firstT : r.t, firstSeen: prev ? prev.firstSeen : performance.now() });
   }
-  if (L.mode === "video") L.frames.push({ t: r.t, faces: r.faces });
-  else L.latest = { faces: r.faces, at: performance.now() };
+  L.latest = { faces: r.faces, at: performance.now() };
   const n = [...L.info.values()].filter((i) => i.accepted).length;
-  liveStatus(`${L.mode === "webcam" ? "▮ LIVE FEED" : "▮ SCANNING FOOTAGE · FIRST PASS"} · ${L.info.size} SUBJECT(S) · ${n} IDENTIFIED · ${r.ms} ms/frame`);
+  liveStatus(`▮ LIVE FEED · ${L.info.size} SUBJECT(S) · ${n} IDENTIFIED · ${r.ms} ms/frame`);
   renderTrackList();
-}
-
-function finishFirstLoop() {
-  L.firstLoopDone = true;
-  const n = [...L.info.values()].filter((i) => i.accepted).length;
-  liveStatus(`▮ ANALYSIS COMPLETE · ${L.info.size} SUBJECT(S) · ${n} IDENTIFIED · REPLAYING`);
 }
 
 function renderTrackList() {
@@ -492,7 +524,7 @@ function draw() {
   ctx.textAlign = "right"; ctx.fillText(`TRACKING ${visible.length}`, W - 12, 20); ctx.textAlign = "left";
 
   for (const { f, i } of visible) {
-    // in replay (after the first pass) every face already has its final identity
+    // video playback: every face already has its final identity from the full scan
     const named = i.score != null, col = !named ? COL.acquiring : i.accepted ? COL.ok : COL.unknown;
     const age = L.mode === "webcam" ? (now - i.firstSeen) / 1000 : clock - i.firstT;
     let [x, y, w, h] = f.box.map((v) => v * s);
@@ -534,7 +566,7 @@ function draw() {
 }
 
 $("#liveVideoBtn").addEventListener("click", () => $("#vFile").click());
-$("#vFile").addEventListener("change", () => { const f = $("#vFile").files[0]; if (f) startLive("video", URL.createObjectURL(f)); $("#vFile").value = ""; });
+$("#vFile").addEventListener("change", () => { const f = $("#vFile").files[0]; if (f) startLive("video", f); $("#vFile").value = ""; });
 $("#liveCamBtn").addEventListener("click", () => startLive("webcam"));
 $("#liveStopBtn").addEventListener("click", () => { stopLive(); liveStatus("▮ STOPPED"); });
 document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => { if (b.dataset.tab !== "video" && L.mode === "webcam") { stopLive(); liveStatus("▮ STOPPED"); } }));

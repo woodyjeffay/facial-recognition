@@ -61,12 +61,19 @@ def process_video(
     max_width: int = 960,
     max_gap: int = 4,
     min_hits: int = 3,
+    progress=None,
 ) -> dict:
-    """Analyse a video file. Returns JSON-ready dict with the frame size and all tracks."""
+    """Analyse a video file. Returns JSON-ready dict with the frame size and all tracks.
+
+    progress: optional function called as progress(seconds_done, seconds_total)
+    every few samples, e.g. to show a progress bar. It may raise to cancel.
+    """
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
         raise ValueError("could not read this video format")
     src_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    n_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    total = min(max_seconds, n_frames / src_fps) if n_frames > 0 else max_seconds
     step = max(1, round(src_fps / fps))  # analyse every `step`-th frame
     tracks: list[Track] = []
     active: list[Track] = []
@@ -123,6 +130,8 @@ def process_video(
                 tr.best_area, tr.best_face = box[2] * box[3], aligned[bi]
         active = [tr for tr in active if sample_i - tr.last_seen <= max_gap]  # forget lost faces
         sample_i += 1
+        if progress and sample_i % 4 == 0:
+            progress(t, total)
     cap.release()
 
     # ---- recognise each track from its averaged embedding
