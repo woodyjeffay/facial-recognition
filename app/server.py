@@ -33,16 +33,19 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+import struct
+import time
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
 from facerec.data import LFW_IMAGES, ROOT
 from facerec.engine import pick_device
-from facerec.faces import find_and_align, load_calibration, open_upload
+from facerec.faces import align, detect_faces, find_and_align, load_calibration, open_upload
 from facerec.gallery import ENROLLED, Embedder, Gallery
-from facerec.video import process_video
+from facerec.video import LiveTracker, process_video
 
 STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD = 15 * 1024 * 1024  # 15 MB per photo
@@ -143,30 +146,62 @@ def status():
 
 @app.post("/api/identify")
 async def identify(file: UploadFile = File(...)):
+    """Every face in the photo (largest first, up to 20), each with its top-5 matches."""
     img = await read_image(file)
-    frame, box, n = find_and_align(img, state["calibration"])
-    if frame is None:
+    boxes = detect_faces(img)[:20]
+    if not boxes:
         raise HTTPException(422, "No face found. Try a clearer, front-facing photo.")
 
-    emb = state["embedder"]
-    q = emb.embed_image(frame)
-    matches = state["gallery"].identify(q, emb.tag, k=5, method=state["method"])
-    thr = state["threshold"]
+    emb, g, thr = state["embedder"], state["gallery"], state["threshold"]
+    frames = [align(img, b, state["calibration"]) for b in boxes]
+    vectors = emb.embed_frames([_window(f) for f in frames])  # all faces in one batch
+    faces = []
+    for box, frame, q in zip(boxes, frames, vectors):
+        matches = g.identify(q, emb.tag, k=5, method=state["method"])
+        faces.append({"box": box, "model_view": model_view(frame), "matches": matches, **decide(matches, thr)})
+    return {"image_size": img.size, "threshold": thr, "faces": faces}
+
+
+def decide(matches: list[dict], thr: float | None) -> dict:
+    """Name the best match only if it clears the "unknown" threshold."""
     best = matches[0] if matches else None
     accepted = best is not None and (thr is None or best["score"] >= thr)
-    return {
-        "faces_found": n,
-        "box": box,
-        "image_size": img.size,
-        "model_view": model_view(frame),
-        "matches": matches,
-        "decision": {
-            "name": best["name"] if accepted else None,
-            "accepted": accepted,
-            "score": best["score"] if best else None,
-            "threshold": thr,
-        },
-    }
+    return {"name": best["name"] if accepted else None, "accepted": accepted, "score": best["score"] if best else None}
+
+
+@app.websocket("/ws/live")
+async def live(ws: WebSocket):
+    """Live recognition for the webcam and looping videos.
+
+    Client sends binary frames: 8 bytes (float64 little-endian, the frame's time
+    in seconds) followed by a JPEG. Server replies with JSON for each frame:
+    {"t": ..., "faces": [{id, box, hits, name, accepted, score, closest}], "ms": ...}.
+    Send the text "reset" to forget all tracks (e.g. switching source).
+    The client waits for each reply before sending the next frame, so a slow
+    server simply gets fewer frames and never builds up a backlog."""
+    await ws.accept()
+    tracker = LiveTracker(state["embedder"], state["gallery"], state["calibration"], state["threshold"], state["method"])
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+            if msg.get("text") == "reset":
+                tracker.reset()
+                continue
+            data = msg.get("bytes")
+            if not data or len(data) < 9 or len(data) > 4 * 1024 * 1024:
+                continue  # ignore malformed or oversized frames
+            t = struct.unpack("<d", data[:8])[0]
+            start = time.perf_counter()
+            try:
+                img = Image.open(io.BytesIO(data[8:])).convert("RGB")
+            except Exception:  # noqa: BLE001
+                continue
+            faces = await asyncio.to_thread(tracker.update, img, t)  # heavy work off the event loop
+            await ws.send_json({"t": t, "faces": faces, "ms": round((time.perf_counter() - start) * 1000)})
+    except WebSocketDisconnect:
+        pass
 
 
 GALLERY_SOURCES = (LFW_IMAGES, ROOT / "data" / "imdb" / "faces")

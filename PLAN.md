@@ -229,6 +229,17 @@ Original notes:
 - No new training needed. Limits: Haar is frontal-only and misses faces under about 40px; consider OpenCV YuNet if that's a problem, which would need recalibration.
 - Names only for gallery people (LFW or consenting enrolees); everyone else is "unknown"; processing stays local.
 
+### 8. Multi-face photos and live mode ✅
+- **Photos:** `/api/identify` returns *every* face (up to 20), each with its top-5 matches. The UI draws a labelled box per face (green = recognised, red = unknown), with a card per face; click either to highlight the pair.
+- **Live (`/ws/live` WebSocket + `LiveTracker` in `video.py`):**
+  - the browser sends about 8 JPEG frames per second, each with a timestamp, waiting for each reply (backpressure)
+  - the server detects, tracks by overlap, and names a face once it has 3+ sightings, from the average of its last 30 embeddings
+  - about 30–100 ms per frame on the M2
+- **Live tab** replaces the old upload-and-wait video tab:
+  - **looping video:** the first pass analyses as it plays, and brackets lock on as faces are recognised. The video waits on its first frame while the model warms up. Later loops replay the recorded results, so the video plays in any format the browser supports.
+  - **webcam:** `getUserMedia`, drawing the latest result; yellow "ACQUIRING TARGET" until a face is named
+- **Tested:** multi-face photo and looping video in the browser. **Webcam untested** (the test browser has no camera).
+
 ### 6. Stretch goals
 - Grad-CAM saliency maps showing which pixels drove a match.
 - Scale up to CelebA and compare.

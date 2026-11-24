@@ -122,11 +122,15 @@ class Embedder:
         """Image files holding 250px LFW-style face frames -> embeddings."""
         return self.embed_frames([load_window(p, self.geom) for p in paths], batch)
 
+    def embed_aligned(self, frames: list[Image.Image]) -> torch.Tensor:
+        """Aligned PIL face frames (from faces.align) -> [N, D] embeddings, in one batch."""
+        L, w = self.geom.load_size, self.geom.window
+        o = (L - w) // 2  # same centre window as load_window
+        return self.embed_frames([np.array(f.convert("RGB").resize((L, L)))[o : o + w, o : o + w] for f in frames])
+
     def embed_image(self, frame: Image.Image) -> torch.Tensor:
         """One aligned PIL face frame -> [D] embedding."""
-        arr = np.array(frame.convert("RGB").resize((self.geom.load_size, self.geom.load_size)))
-        o = (self.geom.load_size - self.geom.window) // 2  # same centre window as load_window
-        return self.embed_frames([arr[o : o + self.geom.window, o : o + self.geom.window]])[0]
+        return self.embed_aligned([frame])[0]
 
 
 # --------------------------------------------------------------------------- database

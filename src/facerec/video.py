@@ -153,6 +153,66 @@ def process_video(
     }
 
 
+class LiveTracker:
+    """Online tracking for a webcam or a playing video: one frame at a time.
+
+    Same idea as process_video, but results come back immediately for each
+    frame. A face needs `min_hits` sightings before it gets a name, and its name
+    comes from the average of its last `window` embeddings, so it becomes more
+    certain as the person stays in view.
+    """
+
+    def __init__(self, embedder, gallery, calibration, threshold, method="centroid",
+                 max_gap_s: float = 1.5, min_hits: int = 3, window: int = 30):
+        self.embedder, self.gallery, self.cal = embedder, gallery, calibration
+        self.threshold, self.method = threshold, method
+        self.max_gap_s, self.min_hits, self.window = max_gap_s, min_hits, window
+        self.reset()
+
+    def reset(self) -> None:
+        self.tracks: list[dict] = []
+        self.next_id = 1
+
+    def update(self, img: Image.Image, t: float) -> list[dict]:
+        """Process one frame taken at time t (seconds). Returns the faces in it."""
+        # a jump back in time (looping video, seeking) means old tracks are meaningless
+        if self.tracks and t < max(tr["last_t"] for tr in self.tracks) - 0.5:
+            self.reset()
+        self.tracks = [tr for tr in self.tracks if t - tr["last_t"] <= self.max_gap_s]  # forget lost faces
+
+        boxes = detect_faces(img)[:10]
+        if not boxes:
+            return []
+        embs = self.embedder.embed_aligned([align(img, b, self.cal) for b in boxes])
+
+        # greedy matching: highest box overlap first
+        pairs = sorted(((iou(tr["box"], b), ti, bi) for ti, tr in enumerate(self.tracks) for bi, b in enumerate(boxes)), reverse=True)
+        assigned, used = {}, set()
+        for score, ti, bi in pairs:
+            if score >= 0.2 and ti not in used and bi not in assigned:
+                assigned[bi] = self.tracks[ti]
+                used.add(ti)
+
+        out = []
+        for bi, box in enumerate(boxes):
+            tr = assigned.get(bi)
+            if tr is None:  # new face
+                tr = {"id": self.next_id, "embs": [], "hits": 0, "first_t": t}
+                self.next_id += 1
+                self.tracks.append(tr)
+            tr.update(box=box, last_t=t, hits=tr["hits"] + 1)
+            tr["embs"] = (tr["embs"] + [embs[bi]])[-self.window :]
+            face = {"id": tr["id"], "box": list(box), "hits": tr["hits"], "name": None, "accepted": False, "score": None, "closest": None}
+            if tr["hits"] >= self.min_hits:  # enough evidence to name them
+                q = F.normalize(torch.stack(tr["embs"]).mean(0), dim=0)
+                m = self.gallery.identify(q, self.embedder.tag, k=1, method=self.method)
+                if m:
+                    ok = self.threshold is None or m[0]["score"] >= self.threshold
+                    face.update(name=m[0]["name"] if ok else None, accepted=ok, score=m[0]["score"], closest=m[0]["name"])
+            out.append(face)
+        return out
+
+
 def _thumb(frame: Image.Image | None, geom) -> str | None:
     """Model's view of the face (centre crop) as a small data URL."""
     if frame is None:

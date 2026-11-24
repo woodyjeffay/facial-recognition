@@ -36,7 +36,15 @@
   .drop strong { color: var(--text); }
   .photo { position: relative; margin-top: 14px; display: none; overflow: hidden; border-radius: 8px; }
   .photo img { width: 100%; border-radius: 8px; display: block; }
-  .box { position: absolute; border: 3px solid var(--accent); border-radius: 4px; box-shadow: 0 0 0 9999px rgba(0,0,0,.25); }
+  .box { position: absolute; border: 2px solid #3dff8a; border-radius: 3px; cursor: pointer; }
+  .box.unknown { border-color: #ff4d4d; }
+  .box span { position: absolute; left: -2px; top: 100%; white-space: nowrap; font: 600 11px ui-monospace, Menlo, monospace;
+    background: rgba(0,0,0,.7); color: #3dff8a; padding: 1px 5px; }
+  .box.unknown span { color: #ff4d4d; }
+  .box.sel { border-width: 3px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); z-index: 2; }
+  .face { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+  .face:first-child { border-top: none; margin-top: 0; padding-top: 0; }
+  .face.sel { outline: 2px solid var(--accent); outline-offset: 6px; border-radius: 6px; }
   .seen { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; }
   .seen img { width: 112px; height: 112px; border-radius: 8px; border: 1px solid var(--border); }
   .seen p { margin: 0; color: var(--muted); font-size: 13px; }
@@ -80,6 +88,7 @@
   .vid .scan { position: absolute; inset: 0; pointer-events: none;
     background: repeating-linear-gradient(0deg, rgba(0,0,0,.18) 0 1px, transparent 1px 3px),
                 radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.55)); }
+  .livebar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   .scanning { font: 600 14px ui-monospace, Menlo, monospace; color: #3dff8a; letter-spacing: .08em; margin-top: 14px; }
   .tracks { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; margin-top: 14px; }
   .trk { display: grid; grid-template-columns: 56px 1fr; gap: 10px; align-items: center; padding: 8px; border-radius: 8px;
@@ -98,7 +107,7 @@
     · <a href="#" id="syncBtn" title="Add dataset photos prepared since the server started">Update gallery</a></div>
   <nav>
     <button data-tab="identify" class="active">Identify</button>
-    <button data-tab="video">Video</button>
+    <button data-tab="video">Live</button>
     <button data-tab="enrol">Enrol yourself</button>
     <button data-tab="people">Enrolled people</button>
   </nav>
@@ -112,10 +121,10 @@
         <h2>Photo</h2>
         <div class="drop" id="drop">
           <strong>Drop a photo here</strong> or click to choose<br>
-          <span style="font-size:13px">One face works best. Front-facing, reasonably lit.</span>
+          <span style="font-size:13px">Every face in the photo is identified. Front-facing and reasonably lit works best.</span>
         </div>
         <input type="file" id="idFile" accept="image/*" hidden>
-        <div class="photo" id="photo"><img id="photoImg" alt="Uploaded photo"><div class="box" id="box"></div></div>
+        <div class="photo" id="photo"><img id="photoImg" alt="Uploaded photo"><div id="boxes"></div></div>
       </div>
       <div class="card">
         <h2>Result</h2>
@@ -124,17 +133,19 @@
     </div>
   </section>
 
-  <!-- ============================== VIDEO ============================== -->
+  <!-- ============================== LIVE ============================== -->
   <section id="video">
     <div class="card">
-      <h2>Video surveillance mode</h2>
-      <div class="drop" id="vdrop">
-        <strong>Drop a video here</strong> or click to choose<br>
-        <span style="font-size:13px">MP4 or MOV, up to 300 MB. The first 3 minutes are analysed at about 8 frames per second.</span>
+      <h2>Live surveillance mode</h2>
+      <div class="livebar">
+        <button class="primary" id="liveVideoBtn">Choose a video</button>
+        <button class="primary" id="liveCamBtn">Start webcam</button>
+        <button class="danger" id="liveStopBtn" style="display:none">Stop</button>
+        <span class="empty" style="font-size:13px">The video loops while it's analysed; brackets lock on as faces are found and recognised. Everything is processed on this computer.</span>
       </div>
       <input type="file" id="vFile" accept="video/*" hidden>
       <div class="scanning" id="vStatus"></div>
-      <div class="vid" id="vid"><video id="vPlayer" controls playsinline></video><div class="scan"></div><canvas id="vCanvas"></canvas></div>
+      <div class="vid" id="vid"><video id="vPlayer" muted loop playsinline></video><div class="scan"></div><canvas id="vCanvas"></canvas></div>
       <div class="tracks" id="vTracks"></div>
     </div>
   </section>
@@ -247,25 +258,32 @@ document.addEventListener("paste", (e) => {
 async function identify(file) {
   $("#photo").style.display = "block";
   $("#photoImg").src = URL.createObjectURL(file);
-  $("#box").style.display = "none";
-  $("#result").innerHTML = '<p class="spinner">Finding the face and comparing…</p>';
+  $("#boxes").innerHTML = "";
+  $("#result").innerHTML = '<p class="spinner">Finding faces and comparing…</p>';
   const fd = new FormData(); fd.append("file", file);
   const res = await fetch("/api/identify", { method: "POST", body: fd });
   if (!res.ok) { $("#result").innerHTML = `<p class="msg err">${esc(await apiError(res))}</p>`; return; }
-  const r = await res.json();
+  const r = await res.json(), thr = r.threshold, [W, H] = r.image_size;
 
-  // face box overlay, in % of the image so it scales with the displayed size
-  const [x, y, w, h] = r.box, [W, H] = r.image_size, b = $("#box");
-  Object.assign(b.style, { display: "block", left: `${x / W * 100}%`, top: `${y / H * 100}%`, width: `${w / W * 100}%`, height: `${h / H * 100}%` });
+  // one labelled box per face, positioned in % of the image so it scales with the display
+  $("#boxes").innerHTML = r.faces.map((f, i) => {
+    const [x, y, w, h] = f.box;
+    return `<div class="box ${f.accepted ? "" : "unknown"}" data-i="${i}" style="left:${x / W * 100}%;top:${y / H * 100}%;width:${w / W * 100}%;height:${h / H * 100}%">
+      <span>${i + 1} · ${f.accepted ? esc(pretty(f.name)) : "UNKNOWN"}</span></div>`;
+  }).join("");
+  const summary = `<p class="empty" style="margin:0 0 12px">${r.faces.length} face${r.faces.length === 1 ? "" : "s"} found · ${r.faces.filter((f) => f.accepted).length} recognised. Click a box or card to highlight it.</p>`;
+  $("#result").innerHTML = summary + r.faces.map((f, i) => faceCard(f, i, thr)).join("");
 
-  const d = r.decision, thr = d.threshold;
+  const select = (i) => document.querySelectorAll(".box, .face").forEach((el) => el.classList.toggle("sel", el.dataset.i === String(i)));
+  document.querySelectorAll(".box, .face").forEach((el) => el.addEventListener("click", () => select(el.dataset.i)));
+}
+
+function faceCard(f, i, thr) {
   let banner;
-  if (d.accepted && thr != null) banner = `<div class="decision ok">${esc(pretty(d.name))}<small>similarity ${d.score.toFixed(2)} ≥ threshold ${thr.toFixed(2)}</small></div>`;
-  else if (d.accepted) banner = `<div class="decision warn">Best guess: ${esc(pretty(d.name))}<small>similarity ${d.score.toFixed(2)}. No threshold is set, so the model can't say "unknown" yet.</small></div>`;
-  else banner = `<div class="decision warn">Unknown person<small>closest is ${esc(pretty(r.matches[0].name))} at ${d.score.toFixed(2)}, below the threshold of ${thr.toFixed(2)}</small></div>`;
-
-  const many = r.faces_found > 1 ? ` ${r.faces_found} faces found; used the largest.` : "";
-  const rows = r.matches.map((m) => `
+  if (f.accepted && thr != null) banner = `<div class="decision ok">${esc(pretty(f.name))}<small>similarity ${f.score.toFixed(2)} ≥ threshold ${thr.toFixed(2)}</small></div>`;
+  else if (f.accepted) banner = `<div class="decision warn">Best guess: ${esc(pretty(f.name))}<small>similarity ${f.score.toFixed(2)}. No threshold is set, so the model can't say "unknown" yet.</small></div>`;
+  else banner = `<div class="decision warn">Unknown person<small>closest is ${esc(pretty(f.matches[0].name))} at ${f.score.toFixed(2)}, below the threshold of ${thr.toFixed(2)}</small></div>`;
+  const rows = f.matches.map((m) => `
     <div class="match">
       <img src="/api/faces/${m.thumb_face_id}/image" alt="">
       <div>
@@ -275,10 +293,10 @@ async function identify(file) {
         <div class="bar"><span style="width:${Math.max(0, m.score) * 100}%"></span>${thr != null ? `<i style="left:${thr * 100}%" title="threshold"></i>` : ""}</div>
       </div>
     </div>`).join("");
-  $("#result").innerHTML = `
-    <div class="seen"><img src="${r.model_view}" alt="Aligned face"><p>What the model sees: the detected face, aligned and cropped like the training images.${many}</p></div>
+  return `<div class="face" data-i="${i}">
+    <div class="seen"><img src="${f.model_view}" alt="Aligned face ${i + 1}"><p><strong>Face ${i + 1}</strong><br>What the model sees: aligned and cropped like the training images.</p></div>
     ${banner}
-    <div><strong style="font-size:13px">Top 5 by cosine similarity</strong>${rows}</div>`;
+    <div><strong style="font-size:13px">Top 5 by cosine similarity</strong>${rows}</div></div>`;
 }
 
 // ---------- enrol
@@ -324,114 +342,202 @@ async function loadPeople() {
   }));
 }
 
-// ---------- video: upload -> server analysis -> playback with a spy-style overlay
-const vdrop = $("#vdrop"), vFile = $("#vFile"), player = $("#vPlayer"), cv = $("#vCanvas"), ctx = cv.getContext("2d");
-let V = null;  // analysis result: {frame_size, tracks: [{id, name, accepted, score, detections: [{t, box}]}]}
-vdrop.addEventListener("click", () => vFile.click());
-vdrop.addEventListener("dragover", (e) => { e.preventDefault(); vdrop.classList.add("over"); });
-vdrop.addEventListener("dragleave", () => vdrop.classList.remove("over"));
-vdrop.addEventListener("drop", (e) => { e.preventDefault(); vdrop.classList.remove("over"); if (e.dataTransfer.files[0]) analyseVideo(e.dataTransfer.files[0]); });
-vFile.addEventListener("change", () => vFile.files[0] && analyseVideo(vFile.files[0]));
+// ---------- LIVE: looping video or webcam -> frames over a WebSocket -> spy-style overlay
+// The browser grabs a frame (max 640px wide) about 8 times a second, sends it to /ws/live,
+// waits for the answer, then sends the next one. A slow server just gets fewer frames.
+const player = $("#vPlayer"), cv = $("#vCanvas"), ctx = cv.getContext("2d");
+const grab = document.createElement("canvas"), gctx = grab.getContext("2d");
+const COL = { ok: "#3dff8a", unknown: "#ff4d4d", acquiring: "#ffcc33" };
+const L = {
+  mode: null,        // "video" | "webcam" | null
+  ws: null,
+  frames: [],        // video mode: [{t, faces}] in time order, recorded during the first loop
+  info: new Map(),   // track id -> latest {name, accepted, score, closest, hits, firstT, thumb}
+  latest: null,      // webcam mode: newest {faces, at}
+  firstLoopDone: false, lastT: 0, sendW: 640, stream: null, running: false,
+};
 
-async function analyseVideo(file) {
-  V = null; $("#vTracks").innerHTML = ""; $("#vid").style.display = "block";
-  player.src = URL.createObjectURL(file);
-  const st = $("#vStatus"); let dots = 0;
-  const timer = setInterval(() => { st.textContent = "▮ SCANNING FOOTAGE" + ".".repeat(dots++ % 4); }, 300);
-  const fd = new FormData(); fd.append("file", file);
-  const res = await fetch("/api/video", { method: "POST", body: fd });
-  clearInterval(timer);
-  if (!res.ok) { st.textContent = "✖ " + (await apiError(res)); return; }
-  V = await res.json();
-  const known = V.tracks.filter((t) => t.accepted).length;
-  st.textContent = `▮ ANALYSIS COMPLETE · ${V.tracks.length} SUBJECT(S) · ${known} IDENTIFIED · PRESS PLAY`;
-  $("#vTracks").innerHTML = V.tracks.map((t) => `
-    <div class="trk" data-t="${t.detections[0].t}">
-      <img src="${t.thumb}" alt="">
-      <div><div class="id">SUBJECT ${String(t.id).padStart(2, "0")} · ${fmtT(t.detections[0].t)}–${fmtT(t.detections.at(-1).t)}</div>
-        <div class="who ${t.accepted ? "" : "unknown"}">${t.accepted ? esc(pretty(t.name)) : "UNKNOWN"}</div>
-        <div class="id">${t.accepted ? "match" : "closest: " + esc(pretty(t.matches[0]?.name || "—"))} ${(t.score ?? 0).toFixed(2)}</div></div>
+function liveStatus(text) { $("#vStatus").textContent = text; }
+
+async function startLive(mode, src) {
+  stopLive();
+  Object.assign(L, { mode, frames: [], info: new Map(), latest: null, firstLoopDone: false, lastT: 0, running: true });
+  $("#vid").style.display = "block"; $("#vTracks").innerHTML = ""; $("#liveStopBtn").style.display = "";
+  if (mode === "webcam") {
+    try { L.stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false }); }
+    catch (e) { liveStatus("✖ Camera not available: " + e.message); L.running = false; return; }
+    player.srcObject = L.stream; player.loop = false;
+    await player.play().catch(() => {});
+  } else {
+    // Hold the video on its first frame until the server has answered once. The first
+    // frame is slow (the model warms up), and the video shouldn't run ahead meanwhile.
+    player.srcObject = null; player.src = src; player.loop = true;
+    await new Promise((ok) => player.readyState >= 2 ? ok() : player.addEventListener("loadeddata", ok, { once: true }));
+    player.pause(); player.currentTime = 0;
+  }
+  liveStatus("▮ CONNECTING · WARMING UP MODEL");
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  L.ws = new WebSocket(`${proto}://${location.host}/ws/live`);
+  L.ws.binaryType = "arraybuffer";
+  L.ws.onopen = async () => {
+    if (mode === "video") {
+      const r = await sendFrame(0);  // warm-up on the first frame, then play
+      if (r) handleResult(r);
+      await player.play().catch(() => {});
+    }
+    liveStatus(mode === "webcam" ? "▮ LIVE FEED · SCANNING" : "▮ SCANNING FOOTAGE · FIRST PASS");
+    pump();
+  };
+  L.ws.onclose = () => { if (L.running && !(mode === "video" && L.firstLoopDone)) liveStatus("✖ Connection to server lost"); };
+}
+
+function stopLive() {
+  L.running = false;
+  if (L.ws) { L.ws.onclose = null; L.ws.close(); L.ws = null; }
+  if (L.stream) { L.stream.getTracks().forEach((t) => t.stop()); L.stream = null; }
+  player.pause(); player.srcObject = null;
+  $("#liveStopBtn").style.display = "none";
+}
+
+// Send one frame, wait for the reply, repeat (at most ~8 per second)
+async function pump() {
+  while (L.running && L.ws && L.ws.readyState === 1) {
+    if (L.mode === "video" && L.firstLoopDone) { L.ws.close(); return; }  // analysis complete; replay from memory
+    const start = performance.now();
+    if (player.readyState >= 2 && !player.paused) {
+      const t = L.mode === "webcam" ? performance.now() / 1000 : player.currentTime;
+      if (L.mode === "video" && t < L.lastT - 0.5) { finishFirstLoop(); continue; }  // video wrapped round
+      L.lastT = t;
+      const r = await sendFrame(t);
+      if (r) handleResult(r);
+    }
+    await new Promise((ok) => setTimeout(ok, Math.max(0, 125 - (performance.now() - start))));
+  }
+}
+
+function sendFrame(t) {
+  const vw = player.videoWidth, vh = player.videoHeight;
+  L.sendW = Math.min(640, vw); grab.width = L.sendW; grab.height = Math.round(vh * L.sendW / vw);
+  gctx.drawImage(player, 0, 0, grab.width, grab.height);
+  return new Promise((resolve) => grab.toBlob(async (blob) => {
+    if (!blob || !L.ws || L.ws.readyState !== 1) return resolve(null);
+    const head = new ArrayBuffer(8); new DataView(head).setFloat64(0, t, true);  // little-endian time header
+    L.ws.onmessage = (ev) => resolve(JSON.parse(ev.data));
+    L.ws.send(await new Blob([head, blob]).arrayBuffer());
+  }, "image/jpeg", 0.8));
+}
+
+function handleResult(r) {
+  for (const f of r.faces) {
+    const prev = L.info.get(f.id);
+    L.info.set(f.id, { ...f, firstT: prev ? prev.firstT : r.t, firstSeen: prev ? prev.firstSeen : performance.now() });
+  }
+  if (L.mode === "video") L.frames.push({ t: r.t, faces: r.faces });
+  else L.latest = { faces: r.faces, at: performance.now() };
+  const n = [...L.info.values()].filter((i) => i.accepted).length;
+  liveStatus(`${L.mode === "webcam" ? "▮ LIVE FEED" : "▮ SCANNING FOOTAGE · FIRST PASS"} · ${L.info.size} SUBJECT(S) · ${n} IDENTIFIED · ${r.ms} ms/frame`);
+  renderTrackList();
+}
+
+function finishFirstLoop() {
+  L.firstLoopDone = true;
+  const n = [...L.info.values()].filter((i) => i.accepted).length;
+  liveStatus(`▮ ANALYSIS COMPLETE · ${L.info.size} SUBJECT(S) · ${n} IDENTIFIED · REPLAYING`);
+}
+
+function renderTrackList() {
+  $("#vTracks").innerHTML = [...L.info.values()].map((i) => `
+    <div class="trk" data-t="${i.firstT}">
+      <div><div class="id">SUBJECT ${String(i.id).padStart(2, "0")}${L.mode === "video" ? " · " + fmtT(i.firstT) : ""} · ${i.hits} frames</div>
+        <div class="who ${i.accepted ? "" : "unknown"}">${i.score == null ? "ACQUIRING…" : i.accepted ? esc(pretty(i.name)) : "UNKNOWN"}</div>
+        <div class="id">${i.score == null ? "" : (i.accepted ? "match " : "closest: " + esc(pretty(i.closest || "—")) + " ") + i.score.toFixed(2)}</div></div>
     </div>`).join("");
-  document.querySelectorAll(".trk").forEach((el) => el.addEventListener("click", () => { player.currentTime = +el.dataset.t; player.play(); }));
+  if (L.mode === "video") document.querySelectorAll(".trk").forEach((el) => el.addEventListener("click", () => { player.currentTime = +el.dataset.t; }));
 }
 const fmtT = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
 
-// Box of a track at time t, interpolated between the ~8 analysed frames per second. null = not visible.
-function boxAt(tr, t) {
-  const d = tr.detections;
-  if (t < d[0].t - 0.05 || t > d.at(-1).t + 0.3) return null;
-  let i = d.findIndex((x) => x.t > t);
-  if (i === -1) return d.at(-1).box;
-  if (i === 0) return d[0].box;
-  const a = d[i - 1], b = d[i];
-  if (b.t - a.t > 1.0) return t - a.t < 0.3 ? a.box : null;  // gap in the track: face was lost
-  const k = (t - a.t) / (b.t - a.t);
-  return a.box.map((v, j) => v + (b.box[j] - v) * k);
+// Faces to draw right now: [{id, box}] in sent-frame pixels
+function facesNow() {
+  if (L.mode === "webcam") return L.latest && performance.now() - L.latest.at < 1000 ? L.latest.faces : [];
+  const t = player.currentTime, F = L.frames;
+  if (!F.length) return [];
+  let i = F.findIndex((f) => f.t > t);                     // first recorded frame after now
+  if (i === -1) return t - F.at(-1).t < 0.4 ? F.at(-1).faces : [];
+  if (i === 0) return F[0].t - t < 0.2 ? F[0].faces : [];
+  const a = F[i - 1], b = F[i];
+  if (b.t - a.t > 0.8) return t - a.t < 0.3 ? a.faces : [];  // gap in the recording
+  const k = (t - a.t) / (b.t - a.t);                        // interpolate each face between the two frames
+  return a.faces.map((fa) => {
+    const fb = b.faces.find((x) => x.id === fa.id);
+    return fb ? { ...fa, box: fa.box.map((v, j) => v + (fb.box[j] - v) * k) } : fa;
+  });
 }
 
 function draw() {
   requestAnimationFrame(draw);
-  if (!V || !$("#video").classList.contains("active")) return;
+  if (!L.mode || !$("#video").classList.contains("active") || !player.videoWidth) return;
   const dpr = window.devicePixelRatio || 1, W = player.clientWidth, H = player.clientHeight;
   if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
-  const t = player.currentTime, s = W / V.frame_size[0];               // frame px -> screen px
-  const vs = player.videoWidth / V.frame_size[0];                     // frame px -> video px (for zoom)
+  const s = W / L.sendW, vs = player.videoWidth / L.sendW;   // sent px -> screen px, sent px -> video px
+  const now = performance.now(), clock = L.mode === "webcam" ? now / 1000 : player.currentTime;
   const mono = "600 11px ui-monospace, Menlo, monospace";
-  const visible = V.tracks.map((tr) => ({ tr, b: boxAt(tr, t) })).filter((x) => x.b);
+  const visible = facesNow().map((f) => ({ f, i: L.info.get(f.id) || f })).filter((x) => x.i);
+  const Z = Math.min(140, W * 0.22);
 
   // HUD
-  ctx.font = mono; ctx.fillStyle = "#ff4d4d";
-  if (Math.floor(t * 2) % 2 === 0 || player.paused) ctx.fillText("● REC", 12, 20);
-  ctx.fillStyle = "#3dff8a"; ctx.fillText(fmtT(t), 60, 20);
+  ctx.font = mono; ctx.fillStyle = COL.unknown;
+  if (Math.floor(now / 500) % 2 === 0) ctx.fillText(L.mode === "webcam" ? "● LIVE" : "● REC", 12, 20);
+  ctx.fillStyle = COL.ok; ctx.fillText(L.mode === "webcam" ? new Date().toLocaleTimeString() : fmtT(clock), 70, 20);
   ctx.textAlign = "right"; ctx.fillText(`TRACKING ${visible.length}`, W - 12, 20); ctx.textAlign = "left";
 
-  visible.forEach(({ tr, b }, n) => {
-    const col = tr.accepted ? "#3dff8a" : "#ff4d4d";
-    const age = t - tr.detections[0].t;
-    let [x, y, w, h] = b.map((v) => v * s);
-    const pad = w * 0.6 * Math.max(0, 1 - age / 0.6);                 // lock-on: brackets start wide and close in
+  for (const { f, i } of visible) {
+    // in replay (after the first pass) every face already has its final identity
+    const named = i.score != null, col = !named ? COL.acquiring : i.accepted ? COL.ok : COL.unknown;
+    const age = L.mode === "webcam" ? (now - i.firstSeen) / 1000 : clock - i.firstT;
+    let [x, y, w, h] = f.box.map((v) => v * s);
+    const pad = w * 0.6 * Math.max(0, 1 - age / 0.6);       // lock-on: brackets start wide and close in
     x -= pad; y -= pad; w += 2 * pad; h += 2 * pad;
-    const cx = x + w / 2, cy = y + h / 2, L = Math.min(w, h) * 0.25;
+    const cx = x + w / 2, cy = y + h / 2, Lb = Math.min(w, h) * 0.25;
 
-    // crosshair lines to the edges
-    ctx.strokeStyle = col; ctx.globalAlpha = 0.25; ctx.setLineDash([4, 6]); ctx.lineWidth = 1;
+    ctx.strokeStyle = col; ctx.globalAlpha = 0.25; ctx.setLineDash([4, 6]); ctx.lineWidth = 1;   // crosshairs
     ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(x, cy); ctx.moveTo(x + w, cy); ctx.lineTo(W, cy);
     ctx.moveTo(cx, 0); ctx.lineTo(cx, y); ctx.moveTo(cx, y + h); ctx.lineTo(cx, H); ctx.stroke();
     ctx.setLineDash([]); ctx.globalAlpha = 1;
 
-    // corner brackets
-    ctx.lineWidth = 2; ctx.beginPath();
+    ctx.lineWidth = 2; ctx.beginPath();                    // corner brackets
     for (const [px, py, dx, dy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) {
-      ctx.moveTo(px + dx * L, py); ctx.lineTo(px, py); ctx.lineTo(px, py + dy * L);
+      ctx.moveTo(px + dx * Lb, py); ctx.lineTo(px, py); ctx.lineTo(px, py + dy * Lb);
     }
     ctx.stroke();
 
-    // label: subject id, name typed out letter by letter, confidence
-    const full = tr.accepted ? pretty(tr.name).toUpperCase() : "UNKNOWN SUBJECT";
-    const name = full.slice(0, Math.floor(age * 22)) + (age * 22 < full.length && Math.floor(t * 4) % 2 ? "▌" : "");
-    const lines = [`SUBJECT ${String(tr.id).padStart(2, "0")}`, name, tr.accepted ? `MATCH ${Math.round(tr.score * 100)}%` : "NO MATCH IN DATABASE"];
+    const full = !named ? "ACQUIRING TARGET" : i.accepted ? pretty(i.name).toUpperCase() : "UNKNOWN SUBJECT";
+    const typed = full.slice(0, Math.floor(age * 22)) + (age * 22 < full.length && Math.floor(now / 250) % 2 ? "▌" : "");
+    const lines = [`SUBJECT ${String(i.id).padStart(2, "0")}`, typed,
+      !named ? "." .repeat(1 + Math.floor(now / 300) % 3) : i.accepted ? `MATCH ${Math.round(i.score * 100)}%` : "NO MATCH IN DATABASE"];
     ctx.font = mono; const lw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 12;
-    const ly = Math.min(y + h + 6, H - 48);
-    const lx = Math.max(4, Math.min(x, W - Math.min(140, W * 0.22) - 24 - lw));  // keep clear of the zoom panels
+    const ly = Math.min(y + h + 6, H - 48), lx = Math.max(4, Math.min(x, W - Z - 24 - lw));
     ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(lx, ly, lw, 46);
-    ctx.fillStyle = col; lines.forEach((l, i) => ctx.fillText(l, lx + 6, ly + 13 + i * 14));
-  });
+    ctx.fillStyle = col; lines.forEach((l, k) => ctx.fillText(l, lx + 6, ly + 13 + k * 14));
+  }
 
-  // zoom insets (right side, up to 3), drawn last so nothing covers them
-  visible.forEach(({ tr, b }, n) => {
-    const col = tr.accepted ? "#3dff8a" : "#ff4d4d";
-    if (n < 3 && player.videoWidth) {
-      const Z = Math.min(140, W * 0.22), zx = W - Z - 12, zy = 32 + n * (Z + 26);
-      const [bx, by, bw, bh] = b, m = 0.35;
-      ctx.drawImage(player, (bx - bw * m) * vs, (by - bh * m) * vs, bw * (1 + 2 * m) * vs, bh * (1 + 2 * m) * vs, zx, zy, Z, Z);
-      ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.strokeRect(zx, zy, Z, Z);
-      ctx.globalAlpha = 0.5; ctx.fillStyle = col; ctx.fillRect(zx, zy + ((t * 70) % Z), Z, 2); ctx.globalAlpha = 1;  // moving scan line
-      ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(zx, zy + Z, Z, 18);
-      ctx.fillStyle = col; ctx.fillText(`ENHANCE · S${String(tr.id).padStart(2, "0")}`, zx + 5, zy + Z + 13);
-    }
+  // "ENHANCE" zoom panels (up to 3), straight from the video pixels
+  visible.slice(0, 3).forEach(({ f, i }, n) => {
+    const col = i.score == null ? COL.acquiring : i.accepted ? COL.ok : COL.unknown;
+    const zx = W - Z - 12, zy = 32 + n * (Z + 26), [bx, by, bw, bh] = f.box, m = 0.35;
+    ctx.drawImage(player, (bx - bw * m) * vs, (by - bh * m) * vs, bw * (1 + 2 * m) * vs, bh * (1 + 2 * m) * vs, zx, zy, Z, Z);
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.strokeRect(zx, zy, Z, Z);
+    ctx.globalAlpha = 0.5; ctx.fillStyle = col; ctx.fillRect(zx, zy + ((now / 15) % Z), Z, 2); ctx.globalAlpha = 1;
+    ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(zx, zy + Z, Z, 18);
+    ctx.font = mono; ctx.fillStyle = col; ctx.fillText(`ENHANCE · S${String(i.id).padStart(2, "0")}`, zx + 5, zy + Z + 13);
   });
 }
+
+$("#liveVideoBtn").addEventListener("click", () => $("#vFile").click());
+$("#vFile").addEventListener("change", () => { const f = $("#vFile").files[0]; if (f) startLive("video", URL.createObjectURL(f)); $("#vFile").value = ""; });
+$("#liveCamBtn").addEventListener("click", () => startLive("webcam"));
+$("#liveStopBtn").addEventListener("click", () => { stopLive(); liveStatus("▮ STOPPED"); });
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => { if (b.dataset.tab !== "video" && L.mode === "webcam") { stopLive(); liveStatus("▮ STOPPED"); } }));
 requestAnimationFrame(draw);
 
 loadStatus();
