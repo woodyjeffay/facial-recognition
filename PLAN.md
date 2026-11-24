@@ -229,12 +229,22 @@ Original notes:
 - No new training needed. Limits: Haar is frontal-only and misses faces under about 40px; consider OpenCV YuNet if that's a problem, which would need recalibration.
 - Names only for gallery people (LFW or consenting enrolees); everyone else is "unknown"; processing stays local.
 
-### 9. Landmark alignment (YuNet) — data ready, overnight retrain pending
+### 9. Landmark alignment (YuNet) ✅
 - **Detector:** YuNet (OpenCV model zoo, 227 KB, MIT) in `faces.py`, giving faces plus 5 landmarks. Each face is fitted to a template measured on LFW (eyes at (102, 113) and (148, 113) in the 250px frame) with a similarity transform, and edges are filled by edge-replication rather than black. `Aligner("box" | "landmark")` is the single interface; Haar is the fallback.
 - **Landmarks found:** 800/800 LFW photos when building the template, 13,233/13,233 LFW photos, and 213,702/213,952 training photos (`scripts/realign.py` → `data/lfw_lm`, `data/combined_lm`).
 - **Matching the model:** each checkpoint records `--align`; the app, gallery embedder and `evaluate.py` follow it. Old checkpoints default to box.
 - **Free win before retraining:** the same combined model on landmark-aligned faces (`runs/combined_arcface_lm`) scores enrolment top-1 80.6% → 81.9%, accepted correctly 63.3% → 64.7%, LFW pairs 96.2% → 96.7%.
 - **Overnight:** fine-tune on `data/combined_lm` with ArcFace margin 0.5, saving to `runs/lm_arcface`. The app prefers `lm_arcface`, then `combined_arcface_lm`.
+- **Result (`runs/lm_arcface`, 15 epochs, about 27 min each; val balanced 68.0% → ~69%+):**
+
+  | | combined_arcface | combined_arcface_lm | **lm_arcface** |
+  |---|---|---|---|
+  | Enrolment top-1 / top-5 | 80.6% / – | 81.9% / – | **83.5% / 93.0%** |
+  | Accepted correctly | 63.3% | 64.7% | **67.7%** (thr 0.675) |
+  | Wrong person accepted | 1.9% | – | **1.7%** |
+  | LFW pairs (AUC) | 96.2% (0.994) | 96.7% (0.995) | **96.9% (0.996)** |
+
+  The bigger margin pushed identities further apart, so more unseen people are accepted with fewer wrong matches. Detection is unchanged (YuNet); this only improves recognition.
 
 ### 8. Multi-face photos and live mode ✅
 - **Photos:** `/api/identify` returns *every* face (up to 20), each with its top-5 matches. The UI draws a labelled box per face (green = recognised, red = unknown), with a card per face; click either to highlight the pair.
