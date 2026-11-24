@@ -43,7 +43,7 @@ from PIL import Image
 
 from facerec.data import LFW_IMAGES, ROOT
 from facerec.engine import pick_device
-from facerec.faces import align, detect_faces, find_and_align, load_calibration, open_upload
+from facerec.faces import open_upload
 from facerec.gallery import ENROLLED, Embedder, Gallery
 from facerec.video import LiveTracker, process_video
 
@@ -51,7 +51,7 @@ STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD = 15 * 1024 * 1024  # 15 MB per photo
 MAX_PHOTOS = 20  # per enrolment
 NAME_RE = re.compile(r"^[\w .'\-]{1,60}$")  # letters, digits, spaces, . ' - (no paths or HTML)
-CANDIDATES = ["combined_arcface", "celeba_arcface", "resnet_arcface", "resnet", "baseline_100", "baseline"]
+CANDIDATES = ["lm_arcface", "combined_arcface_lm", "combined_arcface", "celeba_arcface", "resnet_arcface", "resnet", "baseline_100", "baseline"]
 MAX_VIDEO = 300 * 1024 * 1024  # 300 MB
 
 state: dict = {}  # filled at startup: gallery, embedder, calibration, threshold
@@ -89,7 +89,7 @@ async def lifespan(_: FastAPI):
     state.update(
         gallery=gallery,
         embedder=embedder,
-        calibration=load_calibration(),
+        aligner=embedder.aligner,  # box or landmark alignment, matching the model
         threshold=thr["threshold"] if thr else None,
         method=thr["method"] if thr else "centroid",
         ckpt=ckpt,
@@ -148,13 +148,13 @@ def status():
 async def identify(file: UploadFile = File(...)):
     """Every face in the photo (largest first, up to 20), each with its top-5 matches."""
     img = await read_image(file)
-    boxes = detect_faces(img)[:20]
-    if not boxes:
+    found = state["aligner"].faces(img, limit=20)
+    if not found:
         raise HTTPException(422, "No face found. Try a clearer, front-facing photo.")
 
     emb, g, thr = state["embedder"], state["gallery"], state["threshold"]
-    frames = [align(img, b, state["calibration"]) for b in boxes]
-    vectors = emb.embed_frames([_window(f) for f in frames])  # all faces in one batch
+    boxes, frames = [b for b, _ in found], [f for _, f in found]
+    vectors = emb.embed_aligned(frames)  # all faces in one batch
     faces = []
     for box, frame, q in zip(boxes, frames, vectors):
         matches = g.identify(q, emb.tag, k=5, method=state["method"])
@@ -180,7 +180,7 @@ async def live(ws: WebSocket):
     The client waits for each reply before sending the next frame, so a slow
     server simply gets fewer frames and never builds up a backlog."""
     await ws.accept()
-    tracker = LiveTracker(state["embedder"], state["gallery"], state["calibration"], state["threshold"], state["method"])
+    tracker = LiveTracker(state["embedder"], state["gallery"], state["aligner"], state["threshold"], state["method"])
     try:
         while True:
             msg = await ws.receive()
@@ -244,7 +244,7 @@ async def video(file: UploadFile = File(...)):
         # heavy work in a thread so the server stays responsive
         return await asyncio.to_thread(
             process_video, Path(tmp.name), state["embedder"], state["gallery"],
-            state["calibration"], state["threshold"], state["method"],
+            state["aligner"], state["threshold"], state["method"],
         )
     except ValueError as e:
         raise HTTPException(415, str(e))
@@ -273,7 +273,7 @@ async def enroll(name: str = Form(...), consent: bool = Form(False), files: list
         except HTTPException as e:
             skipped.append({"file": f.filename, "reason": e.detail})
             continue
-        frame, _, n = find_and_align(img, state["calibration"])
+        frame, _, n = state["aligner"].first(img)
         if frame is None:
             skipped.append({"file": f.filename, "reason": "no face found"})
         else:
@@ -291,7 +291,7 @@ async def enroll(name: str = Form(...), consent: bool = Form(False), files: list
         face_ids.append(g.add_face(pid, path))
         if n > 1:
             warnings.append(f"{fname}: {n} faces found, used the largest")
-    g.set_embeddings(face_ids, emb.embed_frames([_window(f) for _, f, _ in frames]), emb.tag)
+    g.set_embeddings(face_ids, emb.embed_aligned([f for _, f, _ in frames]), emb.tag)
     return {"person_id": pid, "name": name, "added": len(face_ids), "skipped": skipped, "warnings": warnings}
 
 

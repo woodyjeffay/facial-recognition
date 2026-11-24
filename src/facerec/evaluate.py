@@ -131,6 +131,10 @@ def main() -> None:
     model, ck = load_model(args.ckpt, device)
     out = args.ckpt.parent
     run_args = ck.get("args", {})
+    # Evaluate on LFW aligned the same way the model was trained (box or landmark).
+    # Same file names either way, so the split and pairs are identical.
+    align = run_args.get("align", "box")
+    LFW = LFW_IMAGES if align == "box" else LFW_IMAGES.parent.parent / "lfw_lm" / "images"
     lfw_model = trained_on_lfw(ck)  # False for e.g. a CelebA model: then every LFW person is unseen
     min_images = int(run_args.get("min_images", 5)) if lfw_model else 5
     seed = int(run_args.get("seed", 0)) if lfw_model else 0
@@ -139,7 +143,7 @@ def main() -> None:
     split = load_split(LFW_IMAGES, "lfw", min_images, seed)  # LFW gallery/queries, whatever the model trained on
     classes = split["classes"]
     C = len(classes)
-    images, index = build_cache(split, "lfw", geom)
+    images, index = build_cache(split, "lfw" if align == "box" else "lfw_lm", geom, root=LFW)
     results: dict = {"ckpt": str(args.ckpt), "epoch": ck.get("epoch"), "trained_on_lfw": lfw_model}
     print(f"model trained on {'LFW' if lfw_model else run_args.get('dataset_name') or run_args.get('data_root')}")
 
@@ -167,10 +171,10 @@ def main() -> None:
     rng = random.Random(seed)
     known = set(classes)
     stranger_files = [
-        f"{d.name}/{f.name}" for d in sorted(LFW_IMAGES.iterdir()) if d.is_dir() and d.name not in known for f in list_images(d)
+        f"{d.name}/{f.name}" for d in sorted(LFW.iterdir()) if d.is_dir() and d.name not in known for f in list_images(d)
     ]
     stranger_files = rng.sample(stranger_files, min(args.unseen, len(stranger_files)))
-    E_un, _ = embed_loader(model, lazy_loader(LFW_IMAGES, stranger_files, tf, geom), device)
+    E_un, _ = embed_loader(model, lazy_loader(LFW, stranger_files, tf, geom), device)
     half = len(E_un) // 2
     _, s_un = rank_identities(E_un, E_tr, y_tr, k=1)
     s_un = s_un[:, 0].numpy()
@@ -198,7 +202,7 @@ def main() -> None:
     if PAIRS.exists():
         pairs = parse_pairs(PAIRS)
         files = sorted({f for a, b, _, _ in pairs for f in (a, b)})
-        E_p, _ = embed_loader(model, lazy_loader(LFW_IMAGES, files, tf, geom), device)
+        E_p, _ = embed_loader(model, lazy_loader(LFW, files, tf, geom), device)
         pos = {f: i for i, f in enumerate(files)}
         scores = np.array([(E_p[pos[a]] @ E_p[pos[b]]).item() for a, b, _, _ in pairs])
         same = np.array([s for _, _, s, _ in pairs])
@@ -222,7 +226,7 @@ def main() -> None:
     # LFW people outside the gallery with >= 2 photos are "enrolled" with up to 3
     # photos and queried with one held-out photo. People with exactly 1 photo are
     # strangers. Half A picks the threshold (5% of strangers accepted); half B reports.
-    people = {d.name: list_images(d) for d in sorted(LFW_IMAGES.iterdir()) if d.is_dir() and d.name not in known}
+    people = {d.name: list_images(d) for d in sorted(LFW.iterdir()) if d.is_dir() and d.name not in known}
     multi = [n for n, f in people.items() if len(f) >= 2]
     single = [n for n, f in people.items() if len(f) == 1]
     rng.shuffle(multi)
@@ -230,7 +234,7 @@ def main() -> None:
 
     def emb(files):
         rel = [f"{p.parent.name}/{p.name}" for p in files]
-        return embed_loader(model, lazy_loader(LFW_IMAGES, rel, tf, geom), device)[0]
+        return embed_loader(model, lazy_loader(LFW, rel, tf, geom), device)[0]
 
     def simulate(names, strangers):
         en_files, en_ids, queries = [], [], []

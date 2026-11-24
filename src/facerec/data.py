@@ -154,9 +154,12 @@ def load_window(path: Path, geom: ImageGeometry) -> np.ndarray:
     return np.array(img.crop((left, top, left + geom.window, top + geom.window)), dtype=np.uint8)
 
 
-def build_cache(split: dict, name: str = "lfw", geom: ImageGeometry = ImageGeometry()) -> tuple[np.ndarray, dict[str, int]]:
-    """Load every image in the split once. Returns (images[N, W, W, 3], {relpath: row})."""
-    root = Path(split["root"]) if "root" in split else LFW_IMAGES
+def build_cache(
+    split: dict, name: str = "lfw", geom: ImageGeometry = ImageGeometry(), root: Path | None = None
+) -> tuple[np.ndarray, dict[str, int]]:
+    """Load every image in the split once. Returns (images[N, W, W, 3], {relpath: row}).
+    `root` overrides where the images are read from (e.g. a re-aligned copy with the same file names)."""
+    root = Path(root) if root else Path(split["root"]) if "root" in split else LFW_IMAGES
     files = sorted({f for part in ("train", "val", "test") for f, _ in split[part]})
     index = {f: i for i, f in enumerate(files)}  # look up an image's row by its path
     path = CACHE / f"{name}_min{split['min_images']}_w{geom.window}.npz"

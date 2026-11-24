@@ -36,6 +36,7 @@ from PIL import Image
 
 from facerec.data import ROOT, ImageGeometry, eval_transform, list_images, load_window
 from facerec.engine import embed_flip, load_model
+from facerec.faces import Aligner
 
 DB_PATH = ROOT / "data" / "gallery.db"
 ENROLLED = ROOT / "data" / "enrolled"  # where user-uploaded face crops are kept
@@ -105,6 +106,10 @@ class Embedder:
         # Short fingerprint of the weights file. Embeddings from different models
         # aren't comparable, so the gallery stores them per tag.
         h = hashlib.sha1(self.ckpt_path.read_bytes()).hexdigest()[:10]
+        # How faces must be aligned for this model: "box" (Haar) or "landmark" (YuNet).
+        # Older checkpoints don't record it, and they were all trained on box alignment.
+        self.align = self.ckpt.get("args", {}).get("align", "box")
+        self.aligner = Aligner(self.align)
         # "+flip": embeddings averaged with the mirror image. A different tag means the
         # gallery re-embeds every face once, so flipped and unflipped embeddings never mix.
         self.tag = f"{self.ckpt.get('model_name', 'model')}:{h}+flip"
@@ -119,7 +124,11 @@ class Embedder:
         return torch.cat(out) if out else torch.empty(0, 0)
 
     def embed_paths(self, paths: list[Path], batch: int = 128) -> torch.Tensor:
-        """Image files holding 250px LFW-style face frames -> embeddings."""
+        """Image files holding 250px LFW-style face frames -> embeddings.
+        Gallery photos are stored box-aligned; a landmark model re-aligns them first."""
+        if self.align == "landmark":
+            frames = [self.aligner.realign_frame(Image.open(p).convert("RGB").resize((250, 250))) for p in paths]
+            return self.embed_aligned(frames)
         return self.embed_frames([load_window(p, self.geom) for p in paths], batch)
 
     def embed_aligned(self, frames: list[Image.Image]) -> torch.Tensor:

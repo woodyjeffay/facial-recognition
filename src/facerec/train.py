@@ -76,6 +76,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--cosine", action="store_true", help="smoothly lower the LR to ~0 over training")
     p.add_argument("--patience", type=int, default=None, help="stop early after N epochs without improvement")
     p.add_argument("--init", type=Path, default=None, help="start from this checkpoint's weights (fine-tuning)")
+    p.add_argument("--align", choices=["box", "landmark"], default="box",
+                   help="how the training faces were aligned; stored in the checkpoint so the app and evaluation match it")
 
     # ---- bookkeeping
     p.add_argument("--name", default="baseline", help="experiment name -> runs/<name>/")

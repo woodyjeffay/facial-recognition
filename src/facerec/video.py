@@ -27,7 +27,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from facerec.faces import Calibration, align, detect_faces
+from facerec.faces import Aligner
 
 
 def iou(a, b) -> float:
@@ -53,7 +53,7 @@ def process_video(
     path: Path,
     embedder,
     gallery,
-    calibration: Calibration,
+    aligner: Aligner,
     threshold: float | None,
     method: str = "centroid",
     fps: float = 8.0,
@@ -92,10 +92,11 @@ def process_video(
         size = img.size
 
         # ---- detect + embed every face in this frame (one batch)
-        boxes = detect_faces(img)
+        found = aligner.faces(img)  # [(box, aligned frame)], box or landmark alignment to match the model
+        boxes = [b for b, _ in found]
         if boxes:
-            aligned = [align(img, b, calibration) for b in boxes]
-            embs = torch.stack([embedder.embed_image(a) for a in aligned])
+            aligned = [f for _, f in found]
+            embs = embedder.embed_aligned(aligned)
         # ---- match to active tracks, best overlaps first
         pairs = sorted(
             ((iou(tr.detections[-1]["box"], b), ti, bi) for ti, tr in enumerate(active) for bi, b in enumerate(boxes)),
@@ -162,9 +163,9 @@ class LiveTracker:
     certain as the person stays in view.
     """
 
-    def __init__(self, embedder, gallery, calibration, threshold, method="centroid",
+    def __init__(self, embedder, gallery, aligner, threshold, method="centroid",
                  max_gap_s: float = 1.5, min_hits: int = 3, window: int = 30):
-        self.embedder, self.gallery, self.cal = embedder, gallery, calibration
+        self.embedder, self.gallery, self.aligner = embedder, gallery, aligner
         self.threshold, self.method = threshold, method
         self.max_gap_s, self.min_hits, self.window = max_gap_s, min_hits, window
         self.reset()
@@ -180,10 +181,11 @@ class LiveTracker:
             self.reset()
         self.tracks = [tr for tr in self.tracks if t - tr["last_t"] <= self.max_gap_s]  # forget lost faces
 
-        boxes = detect_faces(img)[:10]
-        if not boxes:
+        found = self.aligner.faces(img, limit=10)
+        if not found:
             return []
-        embs = self.embedder.embed_aligned([align(img, b, self.cal) for b in boxes])
+        boxes = [b for b, _ in found]
+        embs = self.embedder.embed_aligned([f for _, f in found])
 
         # greedy matching: highest box overlap first
         pairs = sorted(((iou(tr["box"], b), ti, bi) for ti, tr in enumerate(self.tracks) for bi, b in enumerate(boxes)), reverse=True)
