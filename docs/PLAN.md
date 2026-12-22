@@ -1,4 +1,4 @@
-# Face Recognition from Scratch: Plan
+# Face Recognition from Scratch: Plan and Lab Notes
 
 **Goal:** train a face recognition model from scratch, without pretrained weights, so the ML can be understood end to end. Given a new photo of someone in the dataset, the model should say who it is. A local web app wraps the model: upload a photo and get the top matches.
 
@@ -45,7 +45,7 @@
 - Sanity checks (no leakage between parts, shapes, normalisation, speed): `scripts/check_data.py`.
 - **Learn:** augmentation as regularisation, train-time vs test-time transforms, and numerical precision.
 
-### 2. Baseline: small CNN and softmax classifier (in progress)
+### 2. Baseline: small CNN and softmax classifier ✅
 - **First run** (`runs/baseline/`: 30 epochs, Adam at lr 1e-3, `cap` imbalance, about 14 s per epoch):
   - val top-1 48.1%, top-5 72.4%, **balanced 25.9%**
   - beats the trivial baselines (8.6% accuracy, 0.24% balanced)
@@ -61,7 +61,7 @@ Original plan:
 - Expect heavy overfitting. That is the lesson of this milestone.
 - **Learn:** the training loop, optimisers, learning rate, and reading loss curves.
 
-### 3. A better backbone (code ready, not trained yet)
+### 3. A better backbone ✅
 - `models.py` has a hand-written ResNet:
   - `BasicBlock`: two 3×3 convs with BatchNorm, plus a shortcut that adds the input back
   - `ResNetBackbone`: stem, then 4 stages of 2 blocks each (32, 64, 128, 256 channels), then global average pooling
@@ -73,7 +73,7 @@ Original plan:
   `.venv/bin/python src/facerec/train.py --model resnet --optimizer adamw --weight-decay 5e-4 --cosine --epochs 60 --name resnet 2>&1 | tee runs/resnet.log`
 - **Learn:** why residual connections and normalisation help, and the regularisation toolbox.
 
-### 4. Embeddings and metric learning (code ready, not trained yet)
+### 4. Embeddings and metric learning ✅
 - **`losses.py`:** `ArcFaceHead` (s=30, m=0.3). The model is `resnet_arcface`: ResNet, then a 128-d embedding, then ArcFace.
   - Its training accuracy reads low because it is measured with the margin. Watch val instead.
 - **`models.py`:** every model has `embed(x)`, so the baseline works in the gallery too.
@@ -175,7 +175,7 @@ Original notes:
   - deletes each download after processing; peak disk about 2 GB
   - can be stopped and restarted
 - **Train (medium run, ~2.5 h):** `--data-root data/celeba/faces --dataset-name celeba --min-images 20 --cap 15 --load-size 136 --window 136 --crop 120 --img-size 112 --no-cache`, with the resnet_arcface settings and `--name celeba_arcface`.
-- **Still TODO (needs code changes):**
+- **Code changes this needed (since done):**
   - `evaluate.py` and `app/server.py` assume the model was trained on LFW. For a CelebA model:
     - use LFW-frame geometry (load 250) for LFW and enrolled frames
     - always build the gallery from the LFW split
@@ -235,6 +235,7 @@ Original notes:
 - **Matching the model:** each checkpoint records `--align`; the app, gallery embedder and `evaluate.py` follow it. Old checkpoints default to box.
 - **Free win before retraining:** the same combined model on landmark-aligned faces (`runs/combined_arcface_lm`) scores enrolment top-1 80.6% → 81.9%, accepted correctly 63.3% → 64.7%, LFW pairs 96.2% → 96.7%.
 - **Overnight:** fine-tune on `data/combined_lm` with ArcFace margin 0.5, saving to `runs/lm_arcface`. The app prefers `lm_arcface`, then `combined_arcface_lm`.
+  `.venv/bin/python src/facerec/train.py --data-root data/combined_lm/faces --dataset-name combined_lm --min-images 5 --imbalance none --load-size 136 --window 136 --crop 120 --img-size 112 --no-cache --model resnet_arcface --arcface-m 0.5 --align landmark --optimizer adamw --lr 2e-4 --weight-decay 5e-4 --cosine --epochs 15 --init runs/combined_arcface/best.pt --name lm_arcface`
 - **Result (`runs/lm_arcface`, 15 epochs, about 27 min each; val balanced 68.0% → ~69%+):**
 
   | | combined_arcface | combined_arcface_lm | **lm_arcface** |
