@@ -94,3 +94,7 @@ The `forgery/*` branches hold a separate experiment, a GAN that repaints drawing
 Face embeddings are biometric data. The app listens only on your own machine, processes everything locally, requires a consent tick to enrol someone, and deletes their photos and embeddings on request. Only enrol yourself or people who have agreed.
 
 Datasets: LFW, [CelebA](https://mmlab.ie.cuhk.edu.hk/projects/CelebA.html) (non-commercial research only) and [IMDB-WIKI](https://data.vision.ee.ethz.ch/cvl/rrothe/imdb-wiki/) (academic research only). Check their terms before using them.
+
+## Licence
+
+The code is released under the [MIT Licence](LICENSE). This does not cover the datasets, which have their own terms (see above).
